@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.avada.elon-followup-digest</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>/Users/sam</string>
+    <key>TZ</key><string>Asia/Ho_Chi_Minh</string>
+    <key>PATH</key><string>/Users/sam/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key><string>/Users/sam/Desktop/sources/ceo-brain/tools/slack-elon-bot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/sam/.bun/bin/bun</string>
+    <string>run</string>
+    <string>/Users/sam/Desktop/sources/ceo-brain/tools/slack-elon-bot/runner.ts</string>
+    <string>digest</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>45</integer></dict>
+  <key>StandardOutPath</key><string>/Users/sam/Library/Logs/com.avada.elon-followup-digest.log</string>
+  <key>StandardErrorPath</key><string>/Users/sam/Library/Logs/com.avada.elon-followup-digest.err</string>
+</dict>
+</plist>
