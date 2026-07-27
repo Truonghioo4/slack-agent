@@ -86,6 +86,7 @@ export interface SearchMatch {
   user: string;
   text: string;
   permalink?: string;
+  context?: string; // message xung quanh (previous/next) để router hiểu ngữ cảnh
 }
 
 /** Tìm mọi message mention @elon do Sam viết trong 7 ngày qua. */
@@ -101,6 +102,9 @@ export async function searchElonMentions(): Promise<SearchMatch[]> {
     });
     if (!j.ok) break;
     for (const m of j.messages?.matches ?? []) {
+      const ctx = [m.previous_2?.text, m.previous?.text, m.next?.text, m.next_2?.text]
+        .filter(Boolean)
+        .join("\n");
       out.push({
         channelId: m.channel?.id,
         channelName: m.channel?.name || m.channel?.id,
@@ -108,6 +112,7 @@ export async function searchElonMentions(): Promise<SearchMatch[]> {
         user: m.user,
         text: m.text ?? "",
         permalink: m.permalink,
+        context: ctx || undefined,
       });
     }
     const pg = j.messages?.pagination;
@@ -124,18 +129,24 @@ export async function samReacted(channel: string, ts: string): Promise<boolean> 
   return reactions.some((rx: any) => (rx.users ?? []).includes(SAM_UID));
 }
 
-/** true nếu trong thread có reply của Sam chứa @elon + từ khoá done/xong/finish. */
-export async function samClosedInThread(channel: string, ts: string): Promise<boolean> {
+export interface ThreadReply {
+  ts: string;
+  text: string;
+}
+
+/** Các reply CỦA SAM trong thread của message gốc (bỏ chính message gốc). */
+export async function samThreadReplies(channel: string, ts: string): Promise<ThreadReply[]> {
   const j = await call("user", "conversations.replies", { channel, ts, limit: "50" });
-  if (!j.ok) return false;
+  if (!j.ok) return [];
+  return (j.messages ?? [])
+    .filter((m: any) => m.ts !== ts && m.user === SAM_UID && m.text)
+    .map((m: any) => ({ ts: m.ts, text: m.text as string }));
+}
+
+/** Reply đóng task: Sam nói done/xong/finish + có mention @elon. */
+export function isDoneReply(text: string): boolean {
   const kw = /\b(done|finish|finished)\b|xong|hoàn thành/i;
-  for (const m of j.messages ?? []) {
-    if (m.ts === ts) continue; // bỏ message gốc
-    if (m.user === SAM_UID && kw.test(m.text ?? "") && (m.text ?? "").includes(`<@${ELON_UID}>`)) {
-      return true;
-    }
-  }
-  return false;
+  return kw.test(text) && text.includes(`<@${ELON_UID}>`);
 }
 
 export async function getPermalink(channel: string, ts: string): Promise<string> {

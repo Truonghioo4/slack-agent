@@ -1,57 +1,47 @@
-// Parse 1 message @elon thành task: nội dung, assignee, deadline.
+// Helper thuần (không I/O, dễ test): deadline math + mốc nhắc.
+// Việc HIỂU nội dung mention do LLM (lib/route.ts) lo, không dùng regex nữa.
 
 export const ELON_UID = "U0B7DNBLD8R";
 
-export interface ParsedTask {
-  content: string;
-  assigneeIds: string[]; // user ids (trừ elon)
-  deadlineMs: number;
-  deadlineLabel: string; // "dd/mm HH:MM"
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** "YYYY-MM-DD HH:MM" (LLM trả về) → epoch ms (giờ local ICT). Thiếu giờ → 18:00. */
+export function deadlineToMs(s: string | null | undefined): number | null {
+  if (!s) return null;
+  const m = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?/);
+  if (!m) return null;
+  const d = new Date(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    m[4] ? Number(m[4]) : 18,
+    m[5] ? Number(m[5]) : 0,
+    0,
+    0
+  );
+  const ms = d.getTime();
+  return Number.isNaN(ms) ? null : ms;
 }
 
-/**
- * Parse deadline dạng "Deadline: dd/mm" hoặc "dd/mm/YYYY" (thiếu năm → năm của lúc post).
- * Deadline chỉ có ngày → quy về 18:00 (giờ local runner = ICT).
- * Trả null nếu không có deadline hợp lệ (=> không phải task cần follow-up).
- */
-export function parseTask(text: string, createdMs: number): ParsedTask | null {
-  const m = text.match(/deadline\s*:?\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/i);
-  if (!m) return null;
+/** Nhãn hiển thị "dd/mm/YYYY HH:MM" từ epoch ms. */
+export function deadlineLabel(ms: number): string {
+  const d = new Date(ms);
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(
+    d.getMinutes()
+  )}`;
+}
 
-  const day = Number(m[1]);
-  const mon = Number(m[2]);
-  if (day < 1 || day > 31 || mon < 1 || mon > 12) return null;
-
-  let year: number;
-  if (m[3]) {
-    year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
-  } else {
-    year = new Date(createdMs).getFullYear();
+/** +2 ngày LÀM VIỆC (bỏ T7/CN) tính từ fromMs, chốt 18:00. */
+export function plus2WorkingDays(fromMs: number): number {
+  const d = new Date(fromMs);
+  let added = 0;
+  while (added < 2) {
+    d.setDate(d.getDate() + 1);
+    const wd = d.getDay(); // 0=CN, 6=T7
+    if (wd !== 0 && wd !== 6) added++;
   }
-
-  // 18:00 local (runner chạy ở ICT / Asia/Ho_Chi_Minh)
-  const deadline = new Date(year, mon - 1, day, 18, 0, 0, 0);
-  const deadlineMs = deadline.getTime();
-  if (Number.isNaN(deadlineMs)) return null;
-
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const deadlineLabel = `${pad(day)}/${pad(mon)}/${year} 18:00`;
-
-  // assignees = mọi <@Uxxx> trừ elon
-  const assigneeIds = [...text.matchAll(/<@(U[A-Z0-9]+)>/g)]
-    .map((x) => x[1])
-    .filter((id) => id !== ELON_UID);
-  const uniqueAssignees = [...new Set(assigneeIds)];
-
-  // content: bỏ token @elon và token deadline, gọn khoảng trắng
-  const content = text
-    .replace(new RegExp(`<@${ELON_UID}>`, "g"), "")
-    .replace(/deadline\s*:?\s*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/i, "")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{2,}/g, "\n")
-    .trim();
-
-  return { content, assigneeIds: uniqueAssignees, deadlineMs, deadlineLabel };
+  d.setHours(18, 0, 0, 0);
+  return d.getTime();
 }
 
 export interface Thresholds {
@@ -64,7 +54,6 @@ export interface Thresholds {
 export function thresholds(createdMs: number, deadlineMs: number): Thresholds {
   const dur = deadlineMs - createdMs;
   if (dur <= 0) {
-    // deadline <= lúc tạo → coi như quá hạn ngay
     return { t80: deadlineMs, t100: deadlineMs, t120: deadlineMs };
   }
   return {
@@ -72,4 +61,18 @@ export function thresholds(createdMs: number, deadlineMs: number): Thresholds {
     t100: deadlineMs,
     t120: deadlineMs + 0.2 * dur,
   };
+}
+
+/** Trích JSON object đầu tiên trong output của LLM (chịu được rào ```json và text thừa). */
+export function extractJson(s: string): any | null {
+  const start = s.indexOf("{");
+  if (start < 0) return null;
+  for (let end = s.lastIndexOf("}"); end > start; end = s.lastIndexOf("}", end - 1)) {
+    try {
+      return JSON.parse(s.slice(start, end + 1));
+    } catch {
+      /* thử ngoặc } gần hơn */
+    }
+  }
+  return null;
 }
