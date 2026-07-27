@@ -126,18 +126,46 @@ TIN NHẮN:
   return { summary: String(j.summary ?? "").trim(), is_done: j.is_done === true };
 }
 
-/** Thực thi lane ACTION_NOW / QUESTION. Trả text kết quả. */
+/** Trần thời gian cho executor (sonnet/opus). Quá mức này thì giết và báo Sam. */
+export const EXEC_TIMEOUT_MIN = 20;
+
+export interface ExecResult {
+  text: string; // nội dung post lên Slack
+  timedOut: boolean; // true → caller phải DM báo Sam
+}
+
+/** Việc chạy quá hạn → nhờ haiku viết lời báo cho Sam (haiku rẻ + luôn noTools).
+ *  Haiku hỏng nữa thì rơi về câu tĩnh — không bao giờ để Sam không hay biết. */
+async function timeoutNotice(request: string, tier: string): Promise<string> {
+  const fallback =
+    `⏱️ elon chạy việc này bằng *${tier}* quá *${EXEC_TIMEOUT_MIN} phút* vẫn chưa xong nên đã dừng:\n> ${request.slice(0, 200)}`;
+  const prompt = `Viết 2-3 câu tiếng Việt CÓ DẤU báo với Sam (CEO) rằng trợ lý elon đã chạy yêu cầu dưới đây bằng model ${tier} nhưng quá ${EXEC_TIMEOUT_MIN} phút vẫn chưa xong nên buộc phải dừng.
+
+Cần có: (1) nói rõ việc gì bị dừng, (2) đoán ngắn gọn vì sao lâu, (3) gợi ý 1 cách thu hẹp yêu cầu để chạy lại cho kịp.
+Xưng "em", gọi Sam là "anh". Chỉ trả văn bản thuần, không JSON, không tiêu đề, không lời dẫn.
+
+YÊU CẦU BỊ DỪNG:
+"""${request}"""`;
+  const { stdout, exitCode } = await runClaude(prompt, "haiku", { timeoutMs: 90000, noTools: true });
+  if (exitCode !== 0 || !stdout) return fallback;
+  return `⏱️ *Quá ${EXEC_TIMEOUT_MIN} phút — elon đã dừng việc này*\n${stdout.split(/\n+\[RECAP\]/)[0].trim()}`;
+}
+
+/** Thực thi lane ACTION_NOW / QUESTION. */
 export async function executeMention(
   text: string,
   context: string | null,
   tier: "sonnet" | "opus"
-): Promise<string> {
+): Promise<ExecResult> {
   const prompt = `Bạn là "elon" — trợ lý của Sam (CEO Avada Group). Sam vừa nhờ bạn qua Slack. Làm/tra lời NGẮN GỌN, tiếng Việt có dấu, đi thẳng vào kết quả (không lời dẫn, không hỏi lại trừ khi thật sự thiếu thông tin then chốt).
 
 YÊU CẦU CỦA SAM:
 """${text}"""${context ? `\n\nNGỮ CẢNH:\n"""${context}"""` : ""}`;
-  const { stdout, exitCode } = await runClaude(prompt, tier, { timeoutMs: 8 * 60 * 1000 });
-  if (exitCode !== 0 || !stdout) return "(elon chưa xử lý được yêu cầu này — xem log)";
+  const { stdout, exitCode, timedOut } = await runClaude(prompt, tier, {
+    timeoutMs: EXEC_TIMEOUT_MIN * 60 * 1000,
+  });
+  if (timedOut) return { text: await timeoutNotice(text, tier), timedOut: true };
+  if (exitCode !== 0 || !stdout) return { text: "(elon chưa xử lý được yêu cầu này — xem log)", timedOut: false };
   // bỏ block [RECAP] mà CLAUDE.md ép claude CLI thêm vào
-  return stdout.split(/\n+\[RECAP\]/)[0].trim();
+  return { text: stdout.split(/\n+\[RECAP\]/)[0].trim(), timedOut: false };
 }

@@ -16,7 +16,7 @@ import {
   postToSam,
   SAM_UID,
 } from "./lib/slack.ts";
-import { routeMention, parseDeadlineReply, executeMention } from "./lib/route.ts";
+import { routeMention, parseDeadlineReply, executeMention, EXEC_TIMEOUT_MIN } from "./lib/route.ts";
 import { thresholds, deadlineToMs, deadlineLabel } from "./lib/parse.ts";
 import { load, save, openTasks, drainInbox, CLOSE_MARKER, type Task, type Store } from "./lib/store.ts";
 import { baseRecord, buildFollowup } from "./lib/task.ts";
@@ -87,8 +87,13 @@ async function scan(s: Store, dry = false): Promise<void> {
       }
       const tier = route.model_override === "opus" ? "opus" : "sonnet";
       const result = await executeMention(m.text, m.context ?? null, tier);
-      const head = route.lane === "QUESTION" ? "💬 *Trả lời*" : "⚙️ *Đã xử lý*";
-      await postToSam(`${head} (${tier}) — <${permalink}|nguồn>\n\n${result}`);
+      const head = result.timedOut
+        ? "⏱️ *Quá hạn*"
+        : route.lane === "QUESTION"
+          ? "💬 *Trả lời*"
+          : "⚙️ *Đã xử lý*";
+      await postToSam(`${head} (${tier}) — <${permalink}|nguồn>\n\n${result.text}`);
+      if (result.timedOut) log(`  TIMEOUT ${tier} sau ${EXEC_TIMEOUT_MIN} phút, đã báo Sam`);
       const rec = baseRecord(id, m.channelId, m.ts, createdMs, route.lane, permalink, "executed");
       rec.content = route.content;
       s.tasks[id] = rec;

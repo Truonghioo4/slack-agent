@@ -34,6 +34,20 @@ Gate cho input người khác (`handleStatusReport` → `summarizeStatusReport`)
 - Ghi **"Opus"** trong tin → executor (lane 3–4) dùng Opus thay vì Sonnet.
 - Model dùng alias `haiku`/`sonnet`/`opus` → luôn là bản mới nhất mỗi tier.
 
+### Model theo từng việc
+| Việc | Model | Tool | Timeout |
+|---|---|---|---|
+| Phân luồng mention | haiku | không | 2' |
+| Parse deadline Sam reply | haiku | không | 1.5' |
+| Tóm tắt báo cáo người khác | haiku | không | 1.5' |
+| Viết lời báo khi executor quá hạn | haiku | không | 1.5' |
+| ACTION_NOW / QUESTION | sonnet (opus nếu Sam ghi "Opus") | **có** | **20'** (`EXEC_TIMEOUT_MIN`) |
+| Trợ lý hội thoại DM Sam | opus | **có** | **20'** |
+
+Ranh giới haiku/sonnet trùng khít ranh giới bảo mật: mọi lượt haiku đều `noTools`, mọi lượt sonnet/opus đều có tool + `bypassPermissions`.
+
+**Quá 20 phút → không im lặng.** `runClaude` trả `timedOut`, executor nhờ haiku viết lời báo (việc gì bị dừng, đoán vì sao lâu, gợi ý thu hẹp yêu cầu) rồi **DM thẳng cho Sam**, react ⌛ thay vì ✅. Haiku hỏng nữa thì rơi về câu tĩnh — không bao giờ để Sam không hay biết.
+
 ## Deadline (FOLLOW_UP/REMIND_ME)
 - Có deadline (rõ hoặc suy ra) → dùng luôn.
 - Thiếu → elon **mention @Sam hỏi hạn** (Stage 1: trong DM; Stage 2: trong thread gốc). Sam reply trong thread gốc → elon parse cập nhật. **Quá 6h không trả lời → mặc định +2 ngày làm việc**.

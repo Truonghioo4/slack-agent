@@ -9,7 +9,7 @@
 
 import { SocketModeClient } from "@slack/socket-mode";
 import { readFileSync, appendFileSync } from "fs";
-import { routeMention, executeMention, summarizeStatusReport } from "./lib/route.ts";
+import { routeMention, executeMention, summarizeStatusReport, EXEC_TIMEOUT_MIN } from "./lib/route.ts";
 import { buildFollowup, baseRecord } from "./lib/task.ts";
 import { appendInbox, knownIds, findOpenTask, CLOSE_MARKER } from "./lib/store.ts";
 import {
@@ -112,8 +112,15 @@ async function handleMention(event: any) {
     const tier = route.model_override === "opus" ? "opus" : "sonnet";
     const result = await executeMention(text, ctx, tier);
     await botUnreact(channel, ts, "eyes");
-    await reply(channel, ts, result, permalink);
-    await botReact(channel, ts, "white_check_mark");
+    await reply(channel, ts, result.text, permalink);
+    if (result.timedOut) {
+      // Reply trong thread có thể ở channel Sam không theo dõi → luôn DM báo riêng.
+      await postToSam(`${result.text}\n• <${permalink}|Mở thread>`);
+      await botReact(channel, ts, "hourglass"); // ⌛ = chạy quá hạn, chưa có kết quả
+      log(`  → TIMEOUT ${tier} sau ${EXEC_TIMEOUT_MIN} phút, đã báo Sam`);
+    } else {
+      await botReact(channel, ts, "white_check_mark");
+    }
     const rec = baseRecord(id, channel, ts, createdMs, route.lane, permalink, "executed");
     rec.content = route.content;
     appendInbox(rec);
@@ -221,8 +228,10 @@ async function handleDM(event: any) {
   await botReact(event.channel, event.ts, "eyes");
   const result = await executeMention(text, null, "opus"); // trợ lý hội thoại
   await botUnreact(event.channel, event.ts, "eyes");
-  await botPost(event.channel, result, event.ts); // trả lời AS ELON trong DM
-  await botReact(event.channel, event.ts, "white_check_mark");
+  await botPost(event.channel, result.text, event.ts); // trả lời AS ELON trong DM
+  // Đây đã là DM của Sam nên chính result.text là lời báo timeout, không cần postToSam nữa.
+  await botReact(event.channel, event.ts, result.timedOut ? "hourglass" : "white_check_mark");
+  if (result.timedOut) log(`  → TIMEOUT opus sau ${EXEC_TIMEOUT_MIN} phút (DM)`);
 }
 
 async function main() {
