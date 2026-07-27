@@ -1,15 +1,17 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // elon real-time daemon (Stage 2) — Socket Mode.
-// - app_mention ở channel: Haiku phân luồng → xử lý NGAY, reply trong thread gốc AS SAM (xoxp).
+// CHẠY BẰNG NODE, không Bun: Bun resolve `ws` về shim nội bộ, `.ping()` của nó vỡ
+// (undici.ping undefined) → socket rớt + reconnect mỗi ~7s. Node dùng ws@8 thật, ổn định.
+// - app_mention ở channel: Haiku phân luồng → xử lý NGAY, reply trong thread gốc AS ELON (xoxb).
 // - message trong DM Sam: trợ lý hội thoại (Opus), trả lời AS ELON (bot).
 // CHỈ Sam (US59J9CRM). Reaction trạng thái để BOT (khác Sam → không tự-đóng-task).
-// Nhận event vẫn cần bot (app_token) + bot là member channel (auto-join public).
+// Nhận event VÀ post đều cần bot là member channel (auto-join public; private phải invite tay).
 
 import { SocketModeClient } from "@slack/socket-mode";
 import { readFileSync, appendFileSync } from "fs";
-import { routeMention, executeMention } from "./lib/route";
-import { buildFollowup, baseRecord } from "./lib/task";
-import { appendInbox, knownIds } from "./lib/store";
+import { routeMention, executeMention, summarizeStatusReport } from "./lib/route.ts";
+import { buildFollowup, baseRecord } from "./lib/task.ts";
+import { appendInbox, knownIds, findOpenTask, CLOSE_MARKER } from "./lib/store.ts";
 import {
   postThread,
   postToSam,
@@ -19,10 +21,12 @@ import {
   botJoin,
   threadContext,
   getPermalink,
+  isDoneReply,
+  userName,
   SAM_UID,
   SAM_DM,
   type SearchMatch,
-} from "./lib/slack";
+} from "./lib/slack.ts";
 
 const KEYS_PATH = process.env.AG_KEYS_PATH || `${process.env.HOME}/Desktop/sources/ceo-brain/private/ag_keys.json`;
 const APP_TOKEN: string = JSON.parse(readFileSync(KEYS_PATH, "utf-8")).slack_elon_bot.app_token;
@@ -39,7 +43,7 @@ function log(msg: string) {
 process.on("unhandledRejection", (r: any) => log(`unhandledRejection: ${r?.message || r}`));
 process.on("uncaughtException", (e: any) => log(`uncaughtException: ${e?.message || e}`));
 
-/** Reply trong thread AS SAM; không được thì fallback DM Sam. */
+/** Reply trong thread AS ELON (xoxb); bot không ở trong channel → fallback DM Sam. */
 async function reply(channel: string, ts: string, text: string, permalink: string) {
   const r = await postThread(channel, ts, text);
   if (!r.ok) {
@@ -59,15 +63,36 @@ async function handleMention(event: any) {
 
   log(`mention ${channel} ${ts}: ${text.slice(0, 80)}`);
   await botJoin(channel); // để bot nhận event lần sau + được react
-  await botReact(channel, ts, "hourglass_flowing_sand");
+  await botReact(channel, ts, "eyes");
+
+  // "done @elon" reply trong thread → đóng task NGAY, không chờ poll 30'.
+  // Ghi close-marker vào inbox; heartbeat áp vào tasks.json (chỉ heartbeat được ghi file đó).
+  const threadTs: string = event.thread_ts ?? "";
+  if (threadTs && threadTs !== ts && isDoneReply(text)) {
+    const parent = findOpenTask(`${channel}:${threadTs}`);
+    if (parent) {
+      appendInbox({ ...parent, status: "done", doneReason: CLOSE_MARKER, doneAt: new Date().toISOString() });
+      await botUnreact(channel, ts, "eyes");
+      await botReact(channel, ts, "white_check_mark"); // ✅ trên chính câu "done"
+      // Gỡ MỌI reaction trạng thái đang mở trên message gốc (📌 có deadline / ❓ đang chờ hạn),
+      // không thì message vừa ☑️ đã đóng lại vừa ❓ như còn chờ.
+      for (const r of ["pushpin", "question", "eyes"]) await botUnreact(channel, threadTs, r);
+      await botReact(channel, threadTs, "ballot_box_with_check"); // ☑️ task đã đóng
+      log(`  → CLOSE ${channel}:${threadTs} — ${parent.content.slice(0, 50)}`);
+      return;
+    }
+    log(`  done-reply nhưng không thấy task mở ${channel}:${threadTs} → xử lý như mention thường`);
+  }
 
   const ctx = await threadContext(channel, event.thread_ts ?? "", ts);
   const permalink = await getPermalink(channel, ts);
   const createdMs = Math.round(parseFloat(ts) * 1000);
   const route = await routeMention(text, ctx);
-  await botUnreact(channel, ts, "hourglass_flowing_sand");
+  // 👀 giữ nguyên tới tận nhánh kết thúc — mỗi nhánh tự gỡ rồi đóng bằng reaction riêng,
+  // nhờ vậy KHÔNG có khoảng trống "không reaction nào" trông như bot chết.
 
   if (!route) {
+    await botUnreact(channel, ts, "eyes");
     await reply(channel, ts, "⚠️ elon chưa rõ ý anh — anh nói cụ thể hơn giúp em nhé.", permalink);
     appendInbox(baseRecord(id, channel, ts, createdMs, "IGNORE", permalink, "route-error"));
     await botReact(channel, ts, "question");
@@ -75,16 +100,18 @@ async function handleMention(event: any) {
   }
   log(`  → ${route.lane}`);
 
+  // IGNORE vẫn phải để lại dấu: trước đây im hoàn toàn nên không phân biệt được với bot chết.
   if (route.lane === "IGNORE") {
+    await botUnreact(channel, ts, "eyes");
+    await botReact(channel, ts, "see_no_evil"); // 🙈 = em đọc rồi, không có việc gì để làm
     appendInbox(baseRecord(id, channel, ts, createdMs, "IGNORE", permalink, "ignored"));
     return;
   }
 
   if (route.lane === "ACTION_NOW" || route.lane === "QUESTION") {
     const tier = route.model_override === "opus" ? "opus" : "sonnet";
-    await botReact(channel, ts, "hourglass_flowing_sand");
     const result = await executeMention(text, ctx, tier);
-    await botUnreact(channel, ts, "hourglass_flowing_sand");
+    await botUnreact(channel, ts, "eyes");
     await reply(channel, ts, result, permalink);
     await botReact(channel, ts, "white_check_mark");
     const rec = baseRecord(id, channel, ts, createdMs, route.lane, permalink, "executed");
@@ -97,6 +124,7 @@ async function handleMention(event: any) {
   const m: SearchMatch = { channelId: channel, channelName: channel, ts, user: SAM_UID, text, permalink };
   const rec = await buildFollowup(id, m, createdMs, route, permalink);
   appendInbox(rec);
+  await botUnreact(channel, ts, "eyes");
   if (rec.needsDeadline) {
     await reply(
       channel,
@@ -116,14 +144,83 @@ async function handleMention(event: any) {
   }
 }
 
+/** Mention từ NGƯỜI KHÁC Sam, trong CHANNEL. Chỉ nhận BÁO CÁO TIẾN ĐỘ.
+ *
+ *  GATE (theo yêu cầu Sam):
+ *  - Chỉ chạy `summarizeStatusReport` (noTools) — KHÔNG bao giờ `executeMention`,
+ *    nên không có đường nào đọc `private/` hay hỏi đáp tự do.
+ *  - Không đóng task: chốt xong/chưa vẫn là quyền của Sam. Chỉ ghi nhận + báo Sam.
+ *  - Không xử lý DM (xem `handleDM`: chặn cứng theo channel + user).
+ */
+async function handleStatusReport(event: any) {
+  const channel: string = event.channel;
+  const ts: string = event.ts;
+  // Chỉ channel (C=public, G=private cũ). DM/mpim (D/G-mpim) không nhận.
+  if (!channel.startsWith("C") && !channel.startsWith("G")) return;
+
+  const id = `${channel}:${ts}`;
+  if (processed.has(id)) return;
+  processed.add(id);
+
+  const text: string = event.text ?? "";
+  const who = await userName(event.user);
+  log(`status-report từ ${who} (${event.user}) ${channel} ${ts}: ${text.slice(0, 80)}`);
+  await botReact(channel, ts, "eyes");
+
+  const threadTs: string = event.thread_ts ?? "";
+  const parent = threadTs && threadTs !== ts ? findOpenTask(`${channel}:${threadTs}`) : null;
+  const ctx = await threadContext(channel, threadTs, ts);
+  const permalink = await getPermalink(channel, ts);
+  const createdMs = Math.round(parseFloat(ts) * 1000);
+
+  const rep = await summarizeStatusReport(text, ctx);
+  await botUnreact(channel, ts, "eyes");
+
+  if (!rep || !rep.summary) {
+    // Không có nội dung tiến độ nào (hoặc chỉ là yêu cầu bị gate chặn) → không im lặng.
+    await reply(
+      channel,
+      ts,
+      `🙈 elon chỉ nhận *báo cáo tiến độ công việc* từ mọi người thôi ạ. Việc khác nhờ anh <@${SAM_UID}> giúp nhé.`,
+      permalink
+    );
+    await botReact(channel, ts, "see_no_evil");
+    appendInbox(baseRecord(id, channel, ts, createdMs, "IGNORE", permalink, "status-report"));
+    log(`  → status-report: không có nội dung tiến độ, đã từ chối lịch sự`);
+    return;
+  }
+
+  await reply(
+    channel,
+    ts,
+    `📥 elon đã ghi nhận cập nhật của <@${event.user}>${parent ? ` cho việc: *${parent.content}*` : ""}. Em báo anh <@${SAM_UID}> ngay.`,
+    permalink
+  );
+  await botReact(channel, ts, "inbox_tray");
+
+  await postToSam(
+    `📥 *Cập nhật tiến độ từ @${who}*` +
+      (parent ? `\n• Việc đang track: ${parent.content}` : "") +
+      `\n• Họ báo: ${rep.summary}` +
+      (rep.is_done ? `\n• Họ nói *ĐÃ XONG* — anh xác nhận thì react ✅ hoặc reply "done @elon" trong thread.` : "") +
+      `\n• <${permalink}|Mở thread>`
+  );
+
+  const rec = baseRecord(id, channel, ts, createdMs, "IGNORE", permalink, "status-report");
+  rec.content = `[${who}] ${rep.summary}`;
+  appendInbox(rec);
+  log(`  → status-report ghi nhận${rep.is_done ? " (họ báo XONG)" : ""}`);
+}
+
 async function handleDM(event: any) {
+  // CHỈ DM của Sam. Người khác DM elon → im lặng tuyệt đối (yêu cầu Sam).
   if (event.channel !== SAM_DM || event.user !== SAM_UID || event.bot_id || event.subtype) return;
   const text: string = event.text ?? "";
   if (!text.trim()) return;
   log(`DM: ${text.slice(0, 80)}`);
-  await botReact(event.channel, event.ts, "hourglass_flowing_sand");
+  await botReact(event.channel, event.ts, "eyes");
   const result = await executeMention(text, null, "opus"); // trợ lý hội thoại
-  await botUnreact(event.channel, event.ts, "hourglass_flowing_sand");
+  await botUnreact(event.channel, event.ts, "eyes");
   await botPost(event.channel, result, event.ts); // trả lời AS ELON trong DM
   await botReact(event.channel, event.ts, "white_check_mark");
 }
@@ -136,13 +233,16 @@ async function main() {
     } catch {}
     const event = args?.event ?? args?.body?.event;
     if (!event) return;
-    if (event.type === "app_mention") handleMention(event).catch((e) => log(`mention err: ${e?.message || e}`));
-    else if (event.type === "message") handleDM(event).catch((e) => log(`dm err: ${e?.message || e}`));
+    if (event.type === "app_mention") {
+      // Sam → toàn quyền. Người khác → CHỈ nhận báo cáo tiến độ (gate trong handleStatusReport).
+      const p = event.user === SAM_UID ? handleMention(event) : handleStatusReport(event);
+      p.catch((e) => log(`mention err: ${e?.message || e}`));
+    } else if (event.type === "message") handleDM(event).catch((e) => log(`dm err: ${e?.message || e}`));
   });
   client.on("connected", () => log("Socket Mode connected"));
   client.on("reconnecting", () => log("reconnecting..."));
   await client.start();
-  log(`elon-daemon running (posts AS SAM/xoxp; bỏ qua ${processed.size} id đã biết).`);
+  log(`elon-daemon running (posts AS ELON/xoxb; bỏ qua ${processed.size} id đã biết).`);
 
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, async () => {

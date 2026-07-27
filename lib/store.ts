@@ -93,3 +93,28 @@ export function drainInbox(): Task[] {
 export function knownIds(): Set<string> {
   return new Set(Object.keys(load().tasks));
 }
+
+/** doneReason đánh dấu 1 dòng inbox là LỆNH ĐÓNG task, không phải task mới. */
+export const CLOSE_MARKER = "thread-done-realtime";
+
+/** Daemon gọi: task đang mở với id này? Xem cả tasks.json lẫn inbox chưa drain
+ *  (task vừa tạo giữa 2 nhịp heartbeat còn nằm trong inbox). */
+export function findOpenTask(id: string): Task | null {
+  const t = load().tasks[id];
+  if (t) return t.status === "open" ? t : null;
+  if (!existsSync(INBOX_PATH)) return null;
+  let found: Task | null = null;
+  for (const line of readFileSync(INBOX_PATH, "utf-8").split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    try {
+      const r: Task = JSON.parse(s);
+      if (r.id !== id) continue;
+      if (r.doneReason === CLOSE_MARKER) found = null; // đã có lệnh đóng trước đó
+      else found = r.status === "open" ? r : null;
+    } catch {
+      /* bỏ dòng hỏng */
+    }
+  }
+  return found;
+}

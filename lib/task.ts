@@ -1,9 +1,9 @@
 // Builder dùng chung cho cả poll (runner.ts) lẫn real-time daemon (daemon.ts).
 
-import { userName, ELON_UID, SAM_UID, type SearchMatch } from "./slack";
-import { deadlineToMs, deadlineLabel, plus2WorkingDays } from "./parse";
-import type { Route } from "./route";
-import type { Task, Lane } from "./store";
+import { userName, ELON_UID, SAM_UID, type SearchMatch } from "./slack.ts";
+import { deadlineToMs, deadlineLabel, plus2WorkingDays } from "./parse.ts";
+import type { Route } from "./route.ts";
+import type { Task, Lane } from "./store.ts";
 
 export function baseRecord(
   id: string,
@@ -28,7 +28,11 @@ export function baseRecord(
     deadlineConfidence: "none",
     needsDeadline: false,
     remindersSent: [],
-    status: done ? (done === "ignored" || done === "route-error" || done === "backfill" ? "ignored" : "done") : "open",
+    status: done
+      ? ["ignored", "route-error", "backfill", "status-report"].includes(done)
+        ? "ignored"
+        : "done"
+      : "open",
     doneReason: done,
     doneAt: done ? new Date().toISOString() : undefined,
     addedAt: new Date().toISOString(),

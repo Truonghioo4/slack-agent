@@ -15,11 +15,11 @@ import {
   getPermalink,
   postToSam,
   SAM_UID,
-} from "./lib/slack";
-import { routeMention, parseDeadlineReply, executeMention } from "./lib/route";
-import { thresholds, deadlineToMs, deadlineLabel } from "./lib/parse";
-import { load, save, openTasks, drainInbox, type Task, type Store } from "./lib/store";
-import { baseRecord, buildFollowup } from "./lib/task";
+} from "./lib/slack.ts";
+import { routeMention, parseDeadlineReply, executeMention } from "./lib/route.ts";
+import { thresholds, deadlineToMs, deadlineLabel } from "./lib/parse.ts";
+import { load, save, openTasks, drainInbox, CLOSE_MARKER, type Task, type Store } from "./lib/store.ts";
+import { baseRecord, buildFollowup } from "./lib/task.ts";
 
 const NOW = Date.now();
 const SIX_H = 6 * 3600_000;
@@ -128,12 +128,30 @@ async function sendAck(t: Task) {
   }
 }
 
+/** Nạp inbox của daemon vào store. Dòng CLOSE_MARKER = lệnh đóng task đã có,
+ *  KHÔNG phải task mới — đọc tuần tự nên task tạo trước, lệnh đóng sau, đúng thứ tự. */
+function drainInboxInto(s: Store): void {
+  for (const t of drainInbox()) {
+    if (t.doneReason === CLOSE_MARKER) {
+      const cur = s.tasks[t.id];
+      if (cur && cur.status === "open") {
+        cur.status = "done";
+        cur.doneReason = "thread-comment";
+        cur.doneAt = t.doneAt;
+        log(`✓ đóng (daemon realtime): ${cur.content.slice(0, 50)}`);
+      }
+      continue; // marker không bao giờ tạo task mới
+    }
+    if (!s.tasks[t.id]) s.tasks[t.id] = t;
+  }
+}
+
 // ==================== HEARTBEAT ====================
 async function heartbeat() {
   const s = load();
   if (await ensureSeeded(s)) return;
   // nạp task daemon (real-time) đã bắt vào tasks.json
-  for (const t of drainInbox()) if (!s.tasks[t.id]) s.tasks[t.id] = t;
+  drainInboxInto(s);
   await scan(s); // lưới an toàn cho mention daemon bỏ sót
 
   for (const t of openTasks(s)) {
@@ -218,7 +236,7 @@ async function sendReminder(t: Task, stage: string) {
 async function digest() {
   const s = load();
   if (await ensureSeeded(s)) return;
-  for (const t of drainInbox()) if (!s.tasks[t.id]) s.tasks[t.id] = t;
+  drainInboxInto(s);
   await scan(s);
   const open = openTasks(s).sort((a, b) => a.deadlineMs - b.deadlineMs);
   if (!open.length) {
@@ -250,7 +268,7 @@ async function digest() {
 async function checklist() {
   const s = load();
   if (await ensureSeeded(s)) return;
-  for (const t of drainInbox()) if (!s.tasks[t.id]) s.tasks[t.id] = t;
+  drainInboxInto(s);
   await scan(s);
   const open = openTasks(s).sort((a, b) => a.deadlineMs - b.deadlineMs);
   if (!open.length) {

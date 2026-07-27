@@ -14,6 +14,12 @@ export interface ClaudeResult {
   exitCode: number;
 }
 
+// Chặn tool cho mọi lượt chạy không cần tool (router, parse deadline) và BẮT BUỘC cho
+// input đến từ NGƯỜI KHÁC Sam. Phải có cả Grep/Glob — hai tool đó đọc được nội dung file,
+// tức đọc được `private/` (lương, API key). Task cũng chặn: subagent mang tool riêng của nó.
+const NO_TOOLS =
+  "Bash,BashOutput,KillShell,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,SlashCommand";
+
 /**
  * Chạy claude headless. `tier` là alias → luôn map tới model mới nhất của tier đó.
  * router (phân luồng) nên KHÔNG cần tool → dùng --disallowedTools để nhanh & rẻ.
@@ -25,7 +31,7 @@ export function runClaude(
 ): Promise<ClaudeResult> {
   const timeoutMs = opts.timeoutMs ?? 5 * 60 * 1000;
   const args = ["-p", prompt, "--model", tier, "--permission-mode", "bypassPermissions"];
-  if (opts.noTools) args.push("--disallowedTools", "Bash,Edit,Write,Read,WebFetch,WebSearch,Task");
+  if (opts.noTools) args.push("--disallowedTools", NO_TOOLS);
 
   return new Promise((resolve) => {
     const child = spawn(CLAUDE_BIN, args, {

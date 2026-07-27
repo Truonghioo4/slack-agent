@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { deadlineToMs, deadlineLabel, plus2WorkingDays, thresholds, extractJson } from "./parse";
+import { deadlineToMs, deadlineLabel, plus2WorkingDays, thresholds, extractJson } from "./parse.ts";
 
 test("deadlineToMs: có giờ", () => {
   const ms = deadlineToMs("2026-07-30 09:30")!;

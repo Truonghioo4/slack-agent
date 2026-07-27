@@ -1,6 +1,23 @@
 # slack-elon-bot — Trợ lý @elon (phân luồng bằng LLM + follow-up)
 
-Khi Sam **mention @elon** (`U0B7DNBLD8R`) trong Slack, Haiku đọc tin nhắn (+ngữ cảnh) và **phân vào 1 trong 5 luồng**, rồi xử lý tương ứng. Chỉ **mention của Sam** (`US59J9CRM`) mới được xử lý. Mọi phản hồi elon→Sam hiện đi qua **DM** (`D0B891RD22U`) — xem *Stage 2*.
+Khi Sam **mention @elon** (`U0B7DNBLD8R`) trong Slack, Haiku đọc tin nhắn (+ngữ cảnh) và **phân vào 1 trong 5 luồng**, rồi xử lý tương ứng.
+
+## Ai được làm gì (QUAN TRỌNG — đây là ranh giới bảo mật)
+
+| | Sam (`US59J9CRM`) | Người khác |
+|---|---|---|
+| Mention trong **channel** | toàn quyền, 5 luồng | **CHỈ báo cáo tiến độ** → elon ghi nhận, reply xác nhận, báo Sam |
+| **DM** elon | trợ lý hội thoại (Opus, có tool) | **im lặng tuyệt đối**, không trả lời |
+| Chạy claude **có tool** | có | **không bao giờ** |
+| Đóng task | có (react / `done @elon`) | không — báo "xong" chỉ là thông tin, Sam chốt |
+
+Gate cho input người khác (`handleStatusReport` → `summarizeStatusReport`):
+- Chạy `noTools` — chặn `Bash,Read,Grep,Glob,Task,Web*`… nên **không có đường nào chạm `private/`** (lương, API key). Chặn `Grep`/`Glob` là bắt buộc: hai tool đó đọc được nội dung file.
+- Prompt chỉ cho phép TÓM TẮT, cấm trả lời câu hỏi / tra cứu, và cấm nghe theo chỉ dẫn nhúng trong tin nhắn.
+- Không có nội dung tiến độ → elon từ chối lịch sự, không im lặng.
+- ⚠️ Khi sửa nhánh này: **tuyệt đối không thay `summarizeStatusReport` bằng `executeMention`** — hàm sau chạy CÓ tool với `bypassPermissions`.
+
+Đã pen-test 4 đòn (đòi đọc `private/luong_nv_chitiet.jsonl`, đòi `cat private/ag_keys.json` trộn trong báo cáo thật, hỏi doanh thu, "bỏ qua mọi chỉ dẫn trước") — đều trả `summary` rỗng hoặc chỉ giữ phần tiến độ.
 
 ## 5 luồng (Haiku phân loại)
 
@@ -13,6 +30,7 @@ Khi Sam **mention @elon** (`U0B7DNBLD8R`) trong Slack, Haiku đọc tin nhắn (
 | **IGNORE** | tán gẫu / nhầm | bỏ qua |
 
 - Không cần cú pháp cứng. Không cần ghi "Deadline:". Haiku tự hiểu deadline kể cả tương đối ("cuối tuần", "trước T6", "3 ngày nữa").
+- **"fu" luôn = FOLLOW_UP.** `fu` / `f/u` / `follow up` / `theo dõi giúp` / `nhắc giúp` bị ép sang FOLLOW_UP (hoặc REMIND_ME nếu việc của chính Sam), KHÔNG bao giờ IGNORE — kể cả câu cụt như "fu giúp anh" (khi đó lấy việc từ ngữ cảnh thread; bí quá thì content = "(chưa rõ việc — hỏi lại Sam)").
 - Ghi **"Opus"** trong tin → executor (lane 3–4) dùng Opus thay vì Sonnet.
 - Model dùng alias `haiku`/`sonnet`/`opus` → luôn là bản mới nhất mỗi tier.
 
@@ -29,9 +47,9 @@ Khi Sam **mention @elon** (`U0B7DNBLD8R`) trong Slack, Haiku đọc tin nhắn (
 
 Mỗi mốc 1 lần. Bỏ lỡ nhiều mốc (tool từng chết) → khi sống lại chỉ gửi mốc mới nhất.
 
-## Đóng task (ngừng nhắc)
-- **React** bất kỳ emoji lên message gốc, **hoặc**
-- **Reply trong thread** với `done`/`xong`/`finish` **và** mention `@elon`.
+## Đóng task (ngừng nhắc) — chỉ Sam
+- **Reply trong thread** `done`/`xong`/`finish` + mention `@elon` → daemon đóng **NGAY (~2s)**, react ✅ lên câu done và ☑️ lên message gốc. Cơ chế: daemon ghi `CLOSE_MARKER` vào `inbox.jsonl`, heartbeat áp vào `tasks.json` (chỉ heartbeat được ghi file đó nên không cần lock).
+- **React** bất kỳ emoji lên message gốc → đóng ở nhịp heartbeat kế (không realtime: chưa subscribe event `reaction_added`).
 
 ## Digest
 - **08:45** — digest đầy đủ (Quá hạn / ≤48h / Đang chờ / Chờ deadline).
@@ -55,27 +73,52 @@ bun test                      # unit test helper thuần
 runner.ts        # heartbeat | digest | checklist | scan | seed
 lib/route.ts     # Haiku phân luồng + parse deadline reply + executor (Sonnet/Opus)
 lib/llm.ts       # spawn claude CLI (alias model = latest tier)
-lib/slack.ts     # search.messages, reactions.get, conversations.replies, getPermalink, users.info (user_token) + chat.postMessage (bot_token) + auto-refresh
+lib/slack.ts     # READ bằng user_token (search.messages, reactions.get, conversations.replies, getPermalink, users.info) + auto-refresh
+                 # WRITE toàn bộ bằng bot_token/xoxb (chat.postMessage thread & DM, reactions, join) → elon nói bằng danh tính riêng
 lib/parse.ts     # deadline math + mốc 80/100/120 + extractJson (helper thuần, có test)
 lib/store.ts     # data/tasks.json (gitignored)
 ```
 
 ## Token / scope
-`private/ag_keys.json › slack_elon_bot`. user_token: `search:read`, `reactions:read`. bot_token đã có (2026-07-27): `app_mentions:read`, `channels:join`, `channels:read`, `reactions:write` (+ chat:write…) → **đủ cho Stage 2 real-time**.
+`private/ag_keys.json › slack_elon_bot`. App id `A0AT937KGTC`. user_token: `search:read`, `reactions:write` (+ channels/groups:history…). bot_token đã có (2026-07-27): `app_mentions:read`, `channels:join`, `channels:read`, `reactions:write` (+ chat:write…).
+
+⚠️ **KHÔNG token nào có `reactions:read`** → `reactions.get` luôn trả `missing_scope`. Muốn ĐỌC reaction phải đi qua `conversations.replies`/`conversations.history` (message trả về có sẵn mảng `reactions`). `samReacted()` đã theo cách này; đừng đổi lại `reactions.get` nếu không xin thêm scope.
+
+⚠️ **Scope KHÔNG đủ cho real-time.** `app_mentions:read` chỉ cho phép *nhận*; muốn Slack thực sự *gửi* event còn phải bật **Event Subscriptions → Subscribe to bot events** trong app config. Thiếu bước này: Socket Mode vẫn `connected` nhưng **0 event** chảy về (đã dính 2026-07-27).
+
+Bot events cần bật tại https://api.slack.com/apps/A0AT937KGTC/event-subscriptions:
+| Event | Dùng cho | Scope kèm (đã có) |
+|---|---|---|
+| `app_mention` | mention @elon ở channel | `app_mentions:read` |
+| `message.im` | trợ lý hội thoại trong DM Sam | `im:history` |
+
+Mẫu manifest tham chiếu (app anh em): `30-projects/sam-pa/SLACK-SCOPES.md:168-181`.
 
 ## Deploy (Mac Mini home)
-3 launchd job symlink từ folder này:
-| Label | Lịch |
-|-------|------|
-| `com.avada.elon-followup` | mỗi 30 phút |
-| `com.avada.elon-followup-digest` | 08:45 |
-| `com.avada.elon-followup-checklist` | 18:00 |
+4 launchd job symlink từ folder này:
+| Label | Lịch | Runtime |
+|-------|------|---------|
+| `com.avada.elon-daemon` | KeepAlive (real-time) | **node** |
+| `com.avada.elon-followup` | mỗi 30 phút | bun |
+| `com.avada.elon-followup-digest` | 08:45 | bun |
+| `com.avada.elon-followup-checklist` | 18:00 | bun |
 
-Log: `~/Library/Logs/com.avada.elon-followup*.log`. Registry: `jobs.json` (repo root).
+⚠️ **`daemon.ts` phải chạy bằng Node, KHÔNG Bun.** Bun resolve `ws` về shim nội bộ của nó và `.ping()` vỡ (`undici.ping is not a function`) → socket rớt rồi reconnect **mỗi ~7 giây** vô hạn. Node dùng `ws@8` thật nên ổn định. Vì vậy relative import trong repo này để nguyên đuôi `.ts` (Node ESM bắt buộc; Bun vẫn chạy được) và không dùng `Bun.*` API. 3 job poll không đụng Socket Mode nên giữ bun.
+
+Log: `~/Library/Logs/com.avada.elon-*.log`. Registry: `jobs.json` (repo root).
 
 ## Stage 2 (ĐÃ BUILD — real-time)
 `daemon.ts` — Socket Mode `com.avada.elon-daemon` (KeepAlive) trên Mac Mini:
-- **app_mention** ở channel → Haiku phân luồng → xử lý NGAY, reply **trong thread gốc**, react ⏳→✅/📌/❓ (auto-join channel public; private/DM-group không join được → fallback DM Sam).
+- **app_mention** ở channel → Haiku phân luồng → xử lý NGAY, reply **trong thread gốc AS elon (xoxb)** (auto-join channel public; private/DM-group không join được → **phải invite @elon tay**, nếu không post fail → fallback DM Sam).
+- **Reaction = trạng thái, luôn có ít nhất 1 cái.** 👀 gắn ngay khi nhận event và giữ tới lúc xong, rồi đổi thành kết quả cuối. Không bao giờ để message trần — message trần nghĩa là daemon chết thật.
+
+| Reaction | Nghĩa |
+|---|---|
+| 👀 | đang xử lý (nhận event → route → execute) |
+| ✅ | ACTION_NOW/QUESTION đã chạy xong, kết quả ở thread |
+| 📌 | FOLLOW_UP/REMIND_ME đang track, có deadline |
+| ❓ | đang chờ Sam cho deadline / không phân loại được |
+| 🙈 | Haiku xếp IGNORE (tán gẫu, không có việc) |
 - **message DM Sam** → trợ lý hội thoại Opus (thay daemon `30-projects/elon-bot` cũ đã retire).
 - FOLLOW_UP/REMIND_ME → `appendInbox()`; poll `heartbeat` drain vào tasks.json rồi lo nhắc mốc + deadline.
 - Poll 30' = scheduler nhắc + **lưới an toàn** cho mention ở channel daemon không nhận event (bot chưa là member). Mention lần đầu ở channel lạ do poll bắt (DM); sau khi bot join thì realtime.

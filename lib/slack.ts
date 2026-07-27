@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Slack client cho elon follow-up bot.
-// - user_token (Sam): search.messages, reactions.get, conversations.replies, chat.getPermalink, users.info
-// - bot_token (elon): chat.postMessage vào DM Sam
+// - user_token (Sam): READS — search.messages, reactions.get, conversations.replies, chat.getPermalink, users.info
+// - bot_token (elon): MỌI WRITE — chat.postMessage (thread + DM Sam), reactions, join
 // user_token tự refresh khi hết hạn (port từ slack-digest/pull-messages.ts).
 
 import { readFileSync, writeFileSync } from "fs";
@@ -37,6 +37,9 @@ async function refreshUserToken(): Promise<void> {
 
 type Params = Record<string, string>;
 
+// setTimeout thay Bun.sleep: daemon chạy bằng Node (Bun's ws shim làm ping fail → reconnect loop).
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 async function call(
   token: "user" | "bot",
   method: string,
@@ -59,13 +62,13 @@ async function call(
       });
     }
     if (r.status === 429) {
-      await Bun.sleep(parseInt(r.headers.get("retry-after") || "5") * 1000);
+      await sleep(parseInt(r.headers.get("retry-after") || "5") * 1000);
       continue;
     }
     const j: any = await r.json();
     if (j.ok) return j;
     if (j.error === "ratelimited") {
-      await Bun.sleep(5000);
+      await sleep(5000);
       continue;
     }
     if (token === "user" && (j.error === "invalid_auth" || j.error === "token_expired")) {
@@ -121,11 +124,19 @@ export async function searchElonMentions(): Promise<SearchMatch[]> {
   return out;
 }
 
-/** true nếu Sam đã thả reaction bất kỳ lên message gốc. */
+/** true nếu Sam đã thả reaction bất kỳ lên message gốc.
+ *  Dùng conversations.replies (messages[0] = chính message gốc, có sẵn mảng `reactions`)
+ *  chứ KHÔNG dùng reactions.get: cả user_token lẫn bot_token đều thiếu `reactions:read`,
+ *  reactions.get trả missing_scope → hàm này im lặng luôn false (đóng-task-bằng-react chết). */
 export async function samReacted(channel: string, ts: string): Promise<boolean> {
-  const j = await call("user", "reactions.get", { channel, timestamp: ts, full: "true" });
-  if (!j.ok) return false;
-  const reactions = j.message?.reactions ?? [];
+  const j = await call("user", "conversations.replies", { channel, ts, limit: "1" });
+  if (!j.ok) {
+    console.error(`samReacted ${channel}/${ts}: ${j.error}`);
+    return false;
+  }
+  const root = (j.messages ?? []).find((m: any) => m.ts === ts);
+  const reactions = root?.reactions ?? [];
+  // Chỉ reaction của SAM mới đóng task — reaction ⏳/✅ của chính elon thì không.
   return reactions.some((rx: any) => (rx.users ?? []).includes(SAM_UID));
 }
 
@@ -134,8 +145,9 @@ export interface ThreadReply {
   text: string;
 }
 
-// Prefix của các post TỰ ĐỘNG (elon post as Sam qua xoxp) — loại khỏi detect done/deadline
-// để không tự-trigger chính mình.
+// Prefix của các post TỰ ĐỘNG. Từ khi elon ghi bằng xoxb, post của elon mang user id bot nên đã bị
+// filter `m.user === SAM_UID` loại sẵn. Vẫn giữ prefix này để chặn post tự động ĐỜI xoxp còn nằm
+// trong thread cũ (mang user id Sam) bị đọc nhầm thành reply deadline/done.
 const AUTO_PREFIX = /^(📌|✅|⏰|🔔|🚨|💬|⚙️|🗒️|❓|⏳|⚠️)/u;
 
 /** Các reply THỰC của Sam trong thread (bỏ message gốc + bỏ post tự động của elon). */
@@ -147,9 +159,10 @@ export async function samThreadReplies(channel: string, ts: string): Promise<Thr
     .map((m: any) => ({ ts: m.ts, text: m.text as string }));
 }
 
-/** Post reply trong thread AS SAM (xoxp). Trả {ok,error} để caller fallback DM nếu fail. */
+/** Post reply trong thread AS ELON (xoxb). Trả {ok,error} để caller fallback DM nếu fail
+ *  (bot chưa là member channel → not_in_channel). */
 export async function postThread(channel: string, ts: string, text: string): Promise<{ ok: boolean; error?: string }> {
-  const j = await call("user", "chat.postMessage", { channel, thread_ts: ts, text, unfurl_links: "false" } as any, {
+  const j = await call("bot", "chat.postMessage", { channel, thread_ts: ts, text, unfurl_links: "false" } as any, {
     post: true,
   });
   return { ok: !!j.ok, error: j.error };
@@ -211,10 +224,11 @@ export async function userName(id: string): Promise<string> {
   return name;
 }
 
-// ---- Writes: AS SAM (user_token/xoxp) theo rule CLAUDE.md ----
+// ---- Writes: AS ELON (bot_token/xoxb). Cố ý KHÁC default xoxp của CLAUDE.md —
+// elon là danh tính riêng, không giả danh Sam. ----
 
 export async function postToSam(text: string): Promise<void> {
-  const j = await call("user", "chat.postMessage", { channel: SAM_DM, text, unfurl_links: "false" } as any, {
+  const j = await call("bot", "chat.postMessage", { channel: SAM_DM, text, unfurl_links: "false" } as any, {
     post: true,
   });
   if (!j.ok) throw new Error(`chat.postMessage failed: ${j.error}`);
