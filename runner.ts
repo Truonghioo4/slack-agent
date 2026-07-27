@@ -44,6 +44,13 @@ function assigneeStr(t: Task): string {
   return t.assignees.map((a) => `@${a.name}`).join(", ");
 }
 
+/** Deep-link Slack luôn có (dựng lại từ channel+ts nếu permalink rỗng). */
+function deepLink(t: Task): string {
+  return t.permalink && t.permalink.startsWith("http")
+    ? t.permalink
+    : `https://avadaio.slack.com/archives/${t.channel}/p${t.ts.replace(".", "")}`;
+}
+
 // ==================== SCAN + PHÂN LUỒNG ====================
 async function scan(s: Store, dry = false): Promise<void> {
   const matches = await searchElonMentions();
@@ -192,7 +199,7 @@ async function resolveDeadline(t: Task, replies: { ts: string; text: string }[])
 }
 
 async function sendReminder(t: Task, stage: string) {
-  const link = `<${t.permalink}|Mở thread>`;
+  const link = `<${deepLink(t)}|🔗 xem thread>`;
   let head: string;
   let tail = "";
   if (stage === "80") head = `⏰ *Sắp tới hạn* (${humanLeft(t.deadlineMs)})`;
@@ -225,8 +232,8 @@ async function digest() {
   const waiting = open.filter((t) => t.needsDeadline);
 
   const fmt = (t: Task) =>
-    `• ${t.content} — ${assigneeStr(t)} — _${t.deadlineLabel}_ (${humanLeft(t.deadlineMs)}) <${t.permalink}|↗>`;
-  const fmtW = (t: Task) => `• ${t.content} — ${assigneeStr(t)} — _chờ anh cho hạn_ <${t.permalink}|↗>`;
+    `• ${t.content} — ${assigneeStr(t)} — _${t.deadlineLabel}_ (${humanLeft(t.deadlineMs)}) <${deepLink(t)}|🔗 xem>`;
+  const fmtW = (t: Task) => `• ${t.content} — ${assigneeStr(t)} — _chờ anh cho hạn_ <${deepLink(t)}|🔗 xem>`;
 
   let body = `🗒️ *Digest follow-up @elon* — ${new Date().toLocaleDateString("vi-VN")}\n`;
   if (overdue.length) body += `\n*🚨 Quá hạn (${overdue.length})*\n` + overdue.map(fmt).join("\n") + "\n";
@@ -254,7 +261,7 @@ async function checklist() {
   const lines = open.map((t) => {
     const flag = t.needsDeadline ? "❓" : t.deadlineMs < NOW ? "🚨" : t.deadlineMs - NOW <= 48 * 3600000 ? "⏰" : "▫️";
     const dl = t.needsDeadline ? "chờ hạn" : t.deadlineLabel;
-    return `- [ ] ${flag} ${t.content} — ${assigneeStr(t)} — ${dl} <${t.permalink}|xem>`;
+    return `- [ ] ${flag} ${t.content} — ${assigneeStr(t)} — ${dl} <${deepLink(t)}|🔗 xem thread>`;
   });
   await postToSam(`✅ *Checklist follow-up cuối ngày* (${open.length})\n` + lines.join("\n"));
   save(s);

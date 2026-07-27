@@ -134,13 +134,59 @@ export interface ThreadReply {
   text: string;
 }
 
-/** Các reply CỦA SAM trong thread của message gốc (bỏ chính message gốc). */
+// Prefix của các post TỰ ĐỘNG (elon post as Sam qua xoxp) — loại khỏi detect done/deadline
+// để không tự-trigger chính mình.
+const AUTO_PREFIX = /^(📌|✅|⏰|🔔|🚨|💬|⚙️|🗒️|❓|⏳|⚠️)/u;
+
+/** Các reply THỰC của Sam trong thread (bỏ message gốc + bỏ post tự động của elon). */
 export async function samThreadReplies(channel: string, ts: string): Promise<ThreadReply[]> {
   const j = await call("user", "conversations.replies", { channel, ts, limit: "50" });
   if (!j.ok) return [];
   return (j.messages ?? [])
-    .filter((m: any) => m.ts !== ts && m.user === SAM_UID && m.text)
+    .filter((m: any) => m.ts !== ts && m.user === SAM_UID && m.text && !AUTO_PREFIX.test(m.text.trim()))
     .map((m: any) => ({ ts: m.ts, text: m.text as string }));
+}
+
+/** Post reply trong thread AS SAM (xoxp). Trả {ok,error} để caller fallback DM nếu fail. */
+export async function postThread(channel: string, ts: string, text: string): Promise<{ ok: boolean; error?: string }> {
+  const j = await call("user", "chat.postMessage", { channel, thread_ts: ts, text, unfurl_links: "false" } as any, {
+    post: true,
+  });
+  return { ok: !!j.ok, error: j.error };
+}
+
+// ---- Bot-identity actions (bot_token): reaction + join. Tách khỏi Sam để tránh tự-đóng-task. ----
+export async function botReact(channel: string, ts: string, name: string): Promise<void> {
+  const j = await call("bot", "reactions.add", { channel, timestamp: ts, name }, { post: true });
+  if (!j.ok && j.error !== "already_reacted" && j.error !== "not_in_channel")
+    console.error(`botReact ${name}: ${j.error}`);
+}
+export async function botUnreact(channel: string, ts: string, name: string): Promise<void> {
+  await call("bot", "reactions.remove", { channel, timestamp: ts, name }, { post: true });
+}
+export async function botJoin(channel: string): Promise<void> {
+  if (!channel.startsWith("C")) return;
+  const j = await call("bot", "conversations.join", { channel }, { post: true });
+  if (!j.ok && j.error !== "already_in_channel") console.error(`botJoin ${channel}: ${j.error}`);
+}
+/** Post AS ELON (bot) — dùng cho trợ lý hội thoại trong DM. */
+export async function botPost(channel: string, text: string, threadTs?: string): Promise<void> {
+  const p: any = { channel, text, unfurl_links: "false" };
+  if (threadTs) p.thread_ts = threadTs;
+  const j = await call("bot", "chat.postMessage", p, { post: true });
+  if (!j.ok) throw new Error(`botPost: ${j.error}`);
+}
+
+/** Ngữ cảnh thread (text các message khác, bỏ message gốc) — đọc bằng user_token. */
+export async function threadContext(channel: string, threadTs: string, excludeTs: string): Promise<string | null> {
+  if (!threadTs || threadTs === excludeTs) return null;
+  const j = await call("user", "conversations.replies", { channel, ts: threadTs, limit: "30" });
+  if (!j.ok) return null;
+  return (j.messages ?? [])
+    .filter((m: any) => m.ts !== excludeTs && m.text)
+    .map((m: any) => m.text)
+    .join("\n")
+    .slice(0, 3000);
 }
 
 /** Reply đóng task: Sam nói done/xong/finish + có mention @elon. */
@@ -165,10 +211,10 @@ export async function userName(id: string): Promise<string> {
   return name;
 }
 
-// ---- Writes (bot_token) ----
+// ---- Writes: AS SAM (user_token/xoxp) theo rule CLAUDE.md ----
 
 export async function postToSam(text: string): Promise<void> {
-  const j = await call("bot", "chat.postMessage", { channel: SAM_DM, text, unfurl_links: false } as any, {
+  const j = await call("user", "chat.postMessage", { channel: SAM_DM, text, unfurl_links: "false" } as any, {
     post: true,
   });
   if (!j.ok) throw new Error(`chat.postMessage failed: ${j.error}`);

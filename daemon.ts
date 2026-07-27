@@ -1,25 +1,33 @@
 #!/usr/bin/env bun
 // elon real-time daemon (Stage 2) — Socket Mode.
-// - app_mention ở channel: Haiku phân luồng → xử lý NGAY, reply trong thread gốc (auto-join public).
-// - message trong DM Sam: trợ lý hội thoại (Opus) như elon-bot cũ.
-// CHỈ Sam (US59J9CRM) mới được xử lý. Task FOLLOW_UP/REMIND_ME → append inbox cho poll nhắc.
+// - app_mention ở channel: Haiku phân luồng → xử lý NGAY, reply trong thread gốc AS SAM (xoxp).
+// - message trong DM Sam: trợ lý hội thoại (Opus), trả lời AS ELON (bot).
+// CHỈ Sam (US59J9CRM). Reaction trạng thái để BOT (khác Sam → không tự-đóng-task).
+// Nhận event vẫn cần bot (app_token) + bot là member channel (auto-join public).
 
 import { SocketModeClient } from "@slack/socket-mode";
-import { WebClient } from "@slack/web-api";
 import { readFileSync, appendFileSync } from "fs";
 import { routeMention, executeMention } from "./lib/route";
 import { buildFollowup, baseRecord } from "./lib/task";
 import { appendInbox, knownIds } from "./lib/store";
-import { SAM_UID, SAM_DM, type SearchMatch } from "./lib/slack";
+import {
+  postThread,
+  postToSam,
+  botPost,
+  botReact,
+  botUnreact,
+  botJoin,
+  threadContext,
+  getPermalink,
+  SAM_UID,
+  SAM_DM,
+  type SearchMatch,
+} from "./lib/slack";
 
 const KEYS_PATH = process.env.AG_KEYS_PATH || `${process.env.HOME}/Desktop/sources/ceo-brain/private/ag_keys.json`;
-const keys = JSON.parse(readFileSync(KEYS_PATH, "utf-8")).slack_elon_bot;
-const BOT_TOKEN: string = keys.bot_token;
-const APP_TOKEN: string = keys.app_token;
+const APP_TOKEN: string = JSON.parse(readFileSync(KEYS_PATH, "utf-8")).slack_elon_bot.app_token;
 const LOG = `${process.env.HOME}/Library/Logs/com.avada.elon-daemon.log`;
-
-const web = new WebClient(BOT_TOKEN);
-const processed = knownIds(); // bỏ qua id đã biết + event replay
+const processed = knownIds();
 
 function log(msg: string) {
   const line = `[${new Date().toISOString()}] ${msg}\n`;
@@ -31,66 +39,12 @@ function log(msg: string) {
 process.on("unhandledRejection", (r: any) => log(`unhandledRejection: ${r?.message || r}`));
 process.on("uncaughtException", (e: any) => log(`uncaughtException: ${e?.message || e}`));
 
-async function ensureJoined(channel: string) {
-  if (!channel.startsWith("C")) return; // chỉ join public channel
-  try {
-    await web.conversations.join({ channel });
-  } catch (e: any) {
-    if (e?.data?.error !== "already_in_channel" && e?.data?.error !== "method_not_supported_for_channel_type")
-      log(`join ${channel}: ${e?.data?.error || e}`);
-  }
-}
-
-async function react(channel: string, ts: string, name: string) {
-  try {
-    await web.reactions.add({ channel, timestamp: ts, name });
-  } catch (e: any) {
-    if (e?.data?.error !== "already_reacted") log(`react ${name}: ${e?.data?.error || e}`);
-  }
-}
-async function unreact(channel: string, ts: string, name: string) {
-  try {
-    await web.reactions.remove({ channel, timestamp: ts, name });
-  } catch {}
-}
-
-/** Post trong thread gốc; nếu không được (không phải member/private) → fallback DM Sam. */
-async function replyThreadOrDM(channel: string, ts: string, text: string, permalink: string) {
-  try {
-    await web.chat.postMessage({ channel, thread_ts: ts, text, unfurl_links: false });
-  } catch (e: any) {
-    if (e?.data?.error === "not_in_channel" || e?.data?.error === "channel_not_found") {
-      await ensureJoined(channel);
-      try {
-        await web.chat.postMessage({ channel, thread_ts: ts, text, unfurl_links: false });
-        return;
-      } catch {}
-    }
-    log(`post channel fail (${e?.data?.error}) → DM fallback`);
-    await web.chat.postMessage({ channel: SAM_DM, text: `${text}\n<${permalink}|↗ nguồn>`, unfurl_links: false });
-  }
-}
-
-async function permalinkOf(channel: string, ts: string): Promise<string> {
-  try {
-    const r = await web.chat.getPermalink({ channel, message_ts: ts });
-    return (r as any).permalink;
-  } catch {
-    return `https://avadaio.slack.com/archives/${channel}/p${ts.replace(".", "")}`;
-  }
-}
-
-async function threadContext(channel: string, ts: string, threadTs?: string): Promise<string | null> {
-  if (!threadTs || threadTs === ts) return null;
-  try {
-    const r: any = await web.conversations.replies({ channel, ts: threadTs, limit: 30 });
-    return (r.messages ?? [])
-      .filter((m: any) => m.ts !== ts && m.text)
-      .map((m: any) => m.text)
-      .join("\n")
-      .slice(0, 3000);
-  } catch {
-    return null;
+/** Reply trong thread AS SAM; không được thì fallback DM Sam. */
+async function reply(channel: string, ts: string, text: string, permalink: string) {
+  const r = await postThread(channel, ts, text);
+  if (!r.ok) {
+    log(`postThread fail (${r.error}) → DM Sam`);
+    await postToSam(`${text}\n<${permalink}|↗ nguồn>`);
   }
 }
 
@@ -104,20 +58,19 @@ async function handleMention(event: any) {
   processed.add(id);
 
   log(`mention ${channel} ${ts}: ${text.slice(0, 80)}`);
-  await ensureJoined(channel);
-  await react(channel, ts, "hourglass_flowing_sand");
+  await botJoin(channel); // để bot nhận event lần sau + được react
+  await botReact(channel, ts, "hourglass_flowing_sand");
 
-  const ctx = await threadContext(channel, ts, event.thread_ts);
-  const permalink = await permalinkOf(channel, ts);
+  const ctx = await threadContext(channel, event.thread_ts ?? "", ts);
+  const permalink = await getPermalink(channel, ts);
   const createdMs = Math.round(parseFloat(ts) * 1000);
   const route = await routeMention(text, ctx);
-
-  await unreact(channel, ts, "hourglass_flowing_sand");
+  await botUnreact(channel, ts, "hourglass_flowing_sand");
 
   if (!route) {
-    await replyThreadOrDM(channel, ts, "⚠️ elon chưa rõ ý anh — anh nói cụ thể hơn giúp em nhé.", permalink);
+    await reply(channel, ts, "⚠️ elon chưa rõ ý anh — anh nói cụ thể hơn giúp em nhé.", permalink);
     appendInbox(baseRecord(id, channel, ts, createdMs, "IGNORE", permalink, "route-error"));
-    await react(channel, ts, "question");
+    await botReact(channel, ts, "question");
     return;
   }
   log(`  → ${route.lane}`);
@@ -129,11 +82,11 @@ async function handleMention(event: any) {
 
   if (route.lane === "ACTION_NOW" || route.lane === "QUESTION") {
     const tier = route.model_override === "opus" ? "opus" : "sonnet";
-    await react(channel, ts, "hourglass_flowing_sand");
+    await botReact(channel, ts, "hourglass_flowing_sand");
     const result = await executeMention(text, ctx, tier);
-    await unreact(channel, ts, "hourglass_flowing_sand");
-    await replyThreadOrDM(channel, ts, result, permalink);
-    await react(channel, ts, "white_check_mark");
+    await botUnreact(channel, ts, "hourglass_flowing_sand");
+    await reply(channel, ts, result, permalink);
+    await botReact(channel, ts, "white_check_mark");
     const rec = baseRecord(id, channel, ts, createdMs, route.lane, permalink, "executed");
     rec.content = route.content;
     appendInbox(rec);
@@ -145,21 +98,21 @@ async function handleMention(event: any) {
   const rec = await buildFollowup(id, m, createdMs, route, permalink);
   appendInbox(rec);
   if (rec.needsDeadline) {
-    await replyThreadOrDM(
+    await reply(
       channel,
       ts,
-      `📌 elon đã ghi nhận việc này. <@${SAM_UID}> cho em xin *deadline* với ạ (reply ngay thread này). Không thì sau 6h em để mặc định *+2 ngày (${rec.deadlineLabel})*.`,
+      `📌 elon đã ghi nhận. <@${SAM_UID}> cho xin *deadline* việc này với (reply thread này). Không thì sau 6h dùng mặc định *+2 ngày (${rec.deadlineLabel})*.`,
       permalink
     );
-    await react(channel, ts, "question");
+    await botReact(channel, ts, "question");
   } else {
-    await replyThreadOrDM(
+    await reply(
       channel,
       ts,
-      `📌 elon đang theo dõi — deadline *${rec.deadlineLabel}*. Xong thì anh react ✅ hoặc reply "done @elon".`,
+      `📌 elon đang theo dõi — deadline *${rec.deadlineLabel}*. Xong thì react ✅ hoặc reply "done @elon".`,
       permalink
     );
-    await react(channel, ts, "pushpin");
+    await botReact(channel, ts, "pushpin");
   }
 }
 
@@ -168,11 +121,11 @@ async function handleDM(event: any) {
   const text: string = event.text ?? "";
   if (!text.trim()) return;
   log(`DM: ${text.slice(0, 80)}`);
-  await react(event.channel, event.ts, "hourglass_flowing_sand");
-  const result = await executeMention(text, null, "opus"); // DM = trợ lý hội thoại, dùng Opus
-  await unreact(event.channel, event.ts, "hourglass_flowing_sand");
-  await web.chat.postMessage({ channel: event.channel, thread_ts: event.ts, text: result, unfurl_links: false });
-  await react(event.channel, event.ts, "white_check_mark");
+  await botReact(event.channel, event.ts, "hourglass_flowing_sand");
+  const result = await executeMention(text, null, "opus"); // trợ lý hội thoại
+  await botUnreact(event.channel, event.ts, "hourglass_flowing_sand");
+  await botPost(event.channel, result, event.ts); // trả lời AS ELON trong DM
+  await botReact(event.channel, event.ts, "white_check_mark");
 }
 
 async function main() {
@@ -189,7 +142,7 @@ async function main() {
   client.on("connected", () => log("Socket Mode connected"));
   client.on("reconnecting", () => log("reconnecting..."));
   await client.start();
-  log(`elon-daemon running (bỏ qua ${processed.size} id đã biết).`);
+  log(`elon-daemon running (posts AS SAM/xoxp; bỏ qua ${processed.size} id đã biết).`);
 
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, async () => {
