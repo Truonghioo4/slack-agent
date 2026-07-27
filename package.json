@@ -3,10 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "daemon": "bun run daemon.ts",
     "heartbeat": "bun run runner.ts heartbeat",
     "digest": "bun run runner.ts digest",
     "checklist": "bun run runner.ts checklist",
     "scan": "bun run runner.ts scan",
+    "seed": "bun run runner.ts seed",
     "test": "bun test"
+  },
+  "dependencies": {
+    "@slack/socket-mode": "^2.0.0",
+    "@slack/web-api": "^7.0.0"
   }
 }

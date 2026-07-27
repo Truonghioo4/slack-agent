@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.avada.elon-daemon</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>/Users/sam</string>
+    <key>TZ</key><string>Asia/Ho_Chi_Minh</string>
+    <key>BUN_NO_AUTO_INSTALL</key><string>1</string>
+    <key>DO_NOT_TRACK</key><string>1</string>
+    <key>PATH</key><string>/Users/sam/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key><string>/Users/sam/Desktop/sources/ceo-brain/tools/slack-elon-bot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/sam/.bun/bin/bun</string>
+    <string>run</string>
+    <string>/Users/sam/Desktop/sources/ceo-brain/tools/slack-elon-bot/daemon.ts</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>StandardOutPath</key><string>/Users/sam/Library/Logs/com.avada.elon-daemon.log</string>
+  <key>StandardErrorPath</key><string>/Users/sam/Library/Logs/com.avada.elon-daemon.err</string>
+</dict>
+</plist>

@@ -1,11 +1,12 @@
 // Lưu trạng thái task vào data/tasks.json (gitignored).
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync, rmSync } from "fs";
 import { dirname } from "path";
 
 const DATA_PATH =
   process.env.ELON_TASKS_PATH ||
   `${process.env.HOME}/Desktop/sources/ceo-brain/tools/slack-elon-bot/data/tasks.json`;
+const INBOX_PATH = DATA_PATH.replace(/tasks\.json$/, "inbox.jsonl");
 
 export type Lane = "FOLLOW_UP" | "REMIND_ME" | "ACTION_NOW" | "QUESTION" | "IGNORE";
 
@@ -54,4 +55,41 @@ export function save(s: Store): void {
 
 export function openTasks(s: Store): Task[] {
   return Object.values(s.tasks).filter((t) => t.status === "open");
+}
+
+// ---- Inbox: daemon (real-time) APPEND, heartbeat (poll) DRAIN ----
+// Chỉ heartbeat ghi tasks.json → không cần lock. Daemon chỉ append 1 dòng JSON/lần.
+
+/** Daemon gọi: ghi 1 task record đã xử lý vào inbox để heartbeat nạp vào tasks.json. */
+export function appendInbox(t: Task): void {
+  mkdirSync(dirname(INBOX_PATH), { recursive: true });
+  appendFileSync(INBOX_PATH, JSON.stringify(t) + "\n");
+}
+
+/** Heartbeat gọi: lấy hết record trong inbox (rename atomic để daemon append tiếp không mất). */
+export function drainInbox(): Task[] {
+  if (!existsSync(INBOX_PATH)) return [];
+  const tmp = INBOX_PATH + "." + Date.now() + ".draining";
+  try {
+    renameSync(INBOX_PATH, tmp);
+  } catch {
+    return [];
+  }
+  const out: Task[] = [];
+  for (const line of readFileSync(tmp, "utf-8").split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    try {
+      out.push(JSON.parse(s));
+    } catch {
+      /* bỏ dòng hỏng */
+    }
+  }
+  rmSync(tmp, { force: true });
+  return out;
+}
+
+/** Daemon gọi khi khởi động: các id đã biết (để bỏ qua event replay). */
+export function knownIds(): Set<string> {
+  return new Set(Object.keys(load().tasks));
 }

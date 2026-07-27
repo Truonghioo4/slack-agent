@@ -73,5 +73,11 @@ lib/store.ts     # data/tasks.json (gitignored)
 
 Log: `~/Library/Logs/com.avada.elon-followup*.log`. Registry: `jobs.json` (repo root).
 
-## Stage 2 (chưa làm — scope đã sẵn)
-Real-time qua Socket Mode `app_mention`: trả lời tức thì; hỏi deadline / reply / react **trong thread gốc** (auto-join channel public); gộp & retire daemon `30-projects/elon-bot` (tránh double-xử-lý). Poll 30' giữ vai trò scheduler nhắc + lưới an toàn.
+## Stage 2 (ĐÃ BUILD — real-time)
+`daemon.ts` — Socket Mode `com.avada.elon-daemon` (KeepAlive) trên Mac Mini:
+- **app_mention** ở channel → Haiku phân luồng → xử lý NGAY, reply **trong thread gốc**, react ⏳→✅/📌/❓ (auto-join channel public; private/DM-group không join được → fallback DM Sam).
+- **message DM Sam** → trợ lý hội thoại Opus (thay daemon `30-projects/elon-bot` cũ đã retire).
+- FOLLOW_UP/REMIND_ME → `appendInbox()`; poll `heartbeat` drain vào tasks.json rồi lo nhắc mốc + deadline.
+- Poll 30' = scheduler nhắc + **lưới an toàn** cho mention ở channel daemon không nhận event (bot chưa là member). Mention lần đầu ở channel lạ do poll bắt (DM); sau khi bot join thì realtime.
+
+Retire elon-bot cũ: `launchctl bootout` + `com.avada.elon-bot.plist.disabled`.

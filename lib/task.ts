@@ -1,0 +1,89 @@
+// Builder dùng chung cho cả poll (runner.ts) lẫn real-time daemon (daemon.ts).
+
+import { userName, ELON_UID, SAM_UID, type SearchMatch } from "./slack";
+import { deadlineToMs, deadlineLabel, plus2WorkingDays } from "./parse";
+import type { Route } from "./route";
+import type { Task, Lane } from "./store";
+
+export function baseRecord(
+  id: string,
+  channel: string,
+  ts: string,
+  createdMs: number,
+  lane: Lane,
+  permalink: string,
+  done?: string
+): Task {
+  return {
+    id,
+    channel,
+    ts,
+    permalink,
+    lane,
+    content: "",
+    assignees: [],
+    createdMs,
+    deadlineMs: 0,
+    deadlineLabel: "",
+    deadlineConfidence: "none",
+    needsDeadline: false,
+    remindersSent: [],
+    status: done ? (done === "ignored" || done === "route-error" || done === "backfill" ? "ignored" : "done") : "open",
+    doneReason: done,
+    doneAt: done ? new Date().toISOString() : undefined,
+    addedAt: new Date().toISOString(),
+  };
+}
+
+/** Thay <@id> assignee bằng @Tên, bỏ token @elon còn sót. */
+export function cleanContent(raw: string, assignees: { id: string; name: string }[]): string {
+  let c = raw;
+  for (const a of assignees) c = c.replace(new RegExp(`<@${a.id}>`, "g"), `@${a.name}`);
+  return c
+    .replace(new RegExp(`<@${ELON_UID}>`, "g"), "")
+    .replace(/<@U[A-Z0-9]+>/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+}
+
+/** Resolve assignee ids trong text (bỏ elon & Sam) → [{id,name}]. REMIND_ME → []. */
+export async function resolveAssignees(
+  text: string,
+  lane: Lane
+): Promise<{ id: string; name: string }[]> {
+  if (lane === "REMIND_ME") return [];
+  const ids = [...new Set(
+    [...text.matchAll(/<@(U[A-Z0-9]+)>/g)].map((x) => x[1]).filter((u) => u !== ELON_UID && u !== SAM_UID)
+  )];
+  const out: { id: string; name: string }[] = [];
+  for (const uid of ids) out.push({ id: uid, name: await userName(uid) });
+  return out;
+}
+
+/** Dựng record FOLLOW_UP/REMIND_ME hoàn chỉnh (status open). */
+export async function buildFollowup(
+  id: string,
+  m: SearchMatch,
+  createdMs: number,
+  route: Route,
+  permalink: string
+): Promise<Task> {
+  const assignees = await resolveAssignees(m.text, route.lane as Lane);
+  const dl = deadlineToMs(route.deadline);
+  const rec = baseRecord(id, m.channelId, m.ts, createdMs, route.lane as Lane, permalink);
+  rec.content = cleanContent(route.content || m.text, assignees);
+  rec.assignees = assignees;
+  if (dl) {
+    rec.deadlineMs = dl;
+    rec.needsDeadline = false;
+  } else {
+    rec.deadlineMs = plus2WorkingDays(createdMs);
+    rec.needsDeadline = true;
+    rec.deadlineAskedAt = Date.now();
+  }
+  rec.deadlineLabel = deadlineLabel(rec.deadlineMs);
+  rec.deadlineConfidence = route.deadline_confidence;
+  if (route.model_override === "opus") rec.modelOverride = "opus";
+  return rec;
+}

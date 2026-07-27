@@ -13,14 +13,13 @@ import {
   samThreadReplies,
   isDoneReply,
   getPermalink,
-  userName,
   postToSam,
   SAM_UID,
-  ELON_UID,
 } from "./lib/slack";
 import { routeMention, parseDeadlineReply, executeMention } from "./lib/route";
-import { thresholds, deadlineToMs, deadlineLabel, plus2WorkingDays } from "./lib/parse";
-import { load, save, openTasks, type Task, type Store } from "./lib/store";
+import { thresholds, deadlineToMs, deadlineLabel } from "./lib/parse";
+import { load, save, openTasks, drainInbox, type Task, type Store } from "./lib/store";
+import { baseRecord, buildFollowup } from "./lib/task";
 
 const NOW = Date.now();
 const SIX_H = 6 * 3600_000;
@@ -45,18 +44,6 @@ function assigneeStr(t: Task): string {
   return t.assignees.map((a) => `@${a.name}`).join(", ");
 }
 
-/** Làm sạch content: thay <@id> assignee bằng @Tên, bỏ token @elon còn sót. */
-function cleanContent(raw: string, assignees: { id: string; name: string }[]): string {
-  let c = raw;
-  for (const a of assignees) c = c.replace(new RegExp(`<@${a.id}>`, "g"), `@${a.name}`);
-  return c
-    .replace(new RegExp(`<@${ELON_UID}>`, "g"), "")
-    .replace(/<@U[A-Z0-9]+>/g, "")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{2,}/g, "\n")
-    .trim();
-}
-
 // ==================== SCAN + PHÂN LUỒNG ====================
 async function scan(s: Store, dry = false): Promise<void> {
   const matches = await searchElonMentions();
@@ -72,7 +59,7 @@ async function scan(s: Store, dry = false): Promise<void> {
       if (dry) continue;
       const permalink = m.permalink || (await getPermalink(m.channelId, m.ts));
       await postToSam(`⚠️ elon chưa phân loại được mention này — anh xem giúp: <${permalink}|Mở>`);
-      s.tasks[id] = baseRecord(id, m, createdMs, "IGNORE", permalink, "route-error");
+      s.tasks[id] = baseRecord(id, m.channelId, m.ts, createdMs, "IGNORE", permalink, "route-error");
       continue;
     }
     log(`route ${route.lane}: ${route.content.slice(0, 60)}`);
@@ -81,7 +68,7 @@ async function scan(s: Store, dry = false): Promise<void> {
 
     // ---- IGNORE ----
     if (route.lane === "IGNORE") {
-      if (!dry) s.tasks[id] = baseRecord(id, m, createdMs, "IGNORE", permalink, "ignored");
+      if (!dry) s.tasks[id] = baseRecord(id, m.channelId, m.ts, createdMs, "IGNORE", permalink, "ignored");
       continue;
     }
 
@@ -95,79 +82,21 @@ async function scan(s: Store, dry = false): Promise<void> {
       const result = await executeMention(m.text, m.context ?? null, tier);
       const head = route.lane === "QUESTION" ? "💬 *Trả lời*" : "⚙️ *Đã xử lý*";
       await postToSam(`${head} (${tier}) — <${permalink}|nguồn>\n\n${result}`);
-      const rec = baseRecord(id, m, createdMs, route.lane, permalink, "executed");
+      const rec = baseRecord(id, m.channelId, m.ts, createdMs, route.lane, permalink, "executed");
       rec.content = route.content;
       s.tasks[id] = rec;
       continue;
     }
 
     // ---- FOLLOW_UP / REMIND_ME: track + nhắc ----
-    const idAssignees =
-      route.lane === "REMIND_ME"
-        ? []
-        : [...m.text.matchAll(/<@(U[A-Z0-9]+)>/g)]
-            .map((x) => x[1])
-            .filter((uid) => uid !== ELON_UID && uid !== SAM_UID);
-    const assignees: { id: string; name: string }[] = [];
-    for (const uid of [...new Set(idAssignees)]) assignees.push({ id: uid, name: await userName(uid) });
-
-    const dl = deadlineToMs(route.deadline);
-    let deadlineMs: number;
-    let needsDeadline = false;
-    if (dl) {
-      deadlineMs = dl;
-    } else {
-      deadlineMs = plus2WorkingDays(createdMs); // tạm; sẽ chốt sau 6h nếu Sam không trả lời
-      needsDeadline = true;
-    }
-
-    const rec = baseRecord(id, m, createdMs, route.lane, permalink, undefined);
-    rec.content = cleanContent(route.content || m.text, assignees);
-    rec.assignees = assignees;
-    rec.deadlineMs = deadlineMs;
-    rec.deadlineLabel = deadlineLabel(deadlineMs);
-    rec.deadlineConfidence = route.deadline_confidence;
-    rec.needsDeadline = needsDeadline;
-    if (needsDeadline) rec.deadlineAskedAt = NOW;
-    if (route.model_override === "opus") rec.modelOverride = "opus";
-
+    const rec = await buildFollowup(id, m, createdMs, route, permalink);
     if (dry) {
-      log(`  track ${route.lane} | ${assigneeStr(rec)} | ${needsDeadline ? "CHỜ HẠN" : rec.deadlineLabel}`);
+      log(`  track ${route.lane} | ${assigneeStr(rec)} | ${rec.needsDeadline ? "CHỜ HẠN" : rec.deadlineLabel}`);
       continue;
     }
-
     s.tasks[id] = rec;
     await sendAck(rec);
   }
-}
-
-function baseRecord(
-  id: string,
-  m: { channelId: string; ts: string },
-  createdMs: number,
-  lane: Task["lane"],
-  permalink: string,
-  done?: string
-): Task {
-  return {
-    id,
-    channel: m.channelId,
-    ts: m.ts,
-    permalink,
-    lane,
-    content: "",
-    assignees: [],
-    createdMs,
-    deadlineMs: 0,
-    deadlineLabel: "",
-    deadlineConfidence: "none",
-    needsDeadline: false,
-    remindersSent: [],
-    status: done ? (done === "ignored" || done === "route-error" ? "ignored" : "done") : "open",
-    doneReason: done,
-    doneAt: done ? new Date().toISOString() : undefined,
-    addedAt: new Date().toISOString(),
-  };
 }
 
 async function sendAck(t: Task) {
@@ -196,7 +125,9 @@ async function sendAck(t: Task) {
 async function heartbeat() {
   const s = load();
   if (await ensureSeeded(s)) return;
-  await scan(s);
+  // nạp task daemon (real-time) đã bắt vào tasks.json
+  for (const t of drainInbox()) if (!s.tasks[t.id]) s.tasks[t.id] = t;
+  await scan(s); // lưới an toàn cho mention daemon bỏ sót
 
   for (const t of openTasks(s)) {
     const replies = await samThreadReplies(t.channel, t.ts);
@@ -280,6 +211,7 @@ async function sendReminder(t: Task, stage: string) {
 async function digest() {
   const s = load();
   if (await ensureSeeded(s)) return;
+  for (const t of drainInbox()) if (!s.tasks[t.id]) s.tasks[t.id] = t;
   await scan(s);
   const open = openTasks(s).sort((a, b) => a.deadlineMs - b.deadlineMs);
   if (!open.length) {
@@ -311,6 +243,7 @@ async function digest() {
 async function checklist() {
   const s = load();
   if (await ensureSeeded(s)) return;
+  for (const t of drainInbox()) if (!s.tasks[t.id]) s.tasks[t.id] = t;
   await scan(s);
   const open = openTasks(s).sort((a, b) => a.deadlineMs - b.deadlineMs);
   if (!open.length) {
@@ -346,7 +279,7 @@ async function seedInto(s: Store): Promise<number> {
     const id = `${m.channelId}:${m.ts}`;
     if (s.tasks[id]) continue;
     const createdMs = Math.round(parseFloat(m.ts) * 1000);
-    s.tasks[id] = baseRecord(id, m, createdMs, "IGNORE", m.permalink ?? "", "backfill");
+    s.tasks[id] = baseRecord(id, m.channelId, m.ts, createdMs, "IGNORE", m.permalink ?? "", "backfill");
     n++;
   }
   s.seeded = true;
