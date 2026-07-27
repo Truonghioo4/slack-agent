@@ -5,6 +5,7 @@
 // user_token tự refresh khi hết hạn (port từ slack-digest/pull-messages.ts).
 
 import { readFileSync, writeFileSync } from "fs";
+import { splitForSlack } from "./format.ts";
 
 const KEYS_PATH =
   process.env.AG_KEYS_PATH || `${process.env.HOME}/Desktop/sources/ceo-brain/private/ag_keys.json`;
@@ -159,13 +160,26 @@ export async function samThreadReplies(channel: string, ts: string): Promise<Thr
     .map((m: any) => ({ ts: m.ts, text: m.text as string }));
 }
 
-/** Post reply trong thread AS ELON (xoxb). Trả {ok,error} để caller fallback DM nếu fail
+/** Post reply trong thread AS ELON (xoxb). Tin dài tự tách thành nhiều message.
+ *  Trả {ok,error} theo mẩu ĐẦU TIÊN để caller fallback DM nếu fail
  *  (bot chưa là member channel → not_in_channel). */
 export async function postThread(channel: string, ts: string, text: string): Promise<{ ok: boolean; error?: string }> {
-  const j = await call("bot", "chat.postMessage", { channel, thread_ts: ts, text, unfurl_links: "false" } as any, {
-    post: true,
-  });
-  return { ok: !!j.ok, error: j.error };
+  const parts = splitForSlack(text);
+  if (!parts.length) return { ok: true };
+  let first: { ok: boolean; error?: string } = { ok: true };
+  for (const [i, part] of parts.entries()) {
+    const j = await call(
+      "bot",
+      "chat.postMessage",
+      { channel, thread_ts: ts, text: part, unfurl_links: "false" } as any,
+      { post: true }
+    );
+    if (i === 0) {
+      first = { ok: !!j.ok, error: j.error };
+      if (!j.ok) return first; // mẩu đầu fail → caller lo fallback, đừng spam tiếp
+    } else if (!j.ok) console.error(`postThread phần ${i + 1}/${parts.length}: ${j.error}`);
+  }
+  return first;
 }
 
 // ---- Bot-identity actions (bot_token): reaction + join. Tách khỏi Sam để tránh tự-đóng-task. ----
@@ -182,12 +196,14 @@ export async function botJoin(channel: string): Promise<void> {
   const j = await call("bot", "conversations.join", { channel }, { post: true });
   if (!j.ok && j.error !== "already_in_channel") console.error(`botJoin ${channel}: ${j.error}`);
 }
-/** Post AS ELON (bot) — dùng cho trợ lý hội thoại trong DM. */
+/** Post AS ELON (bot) — dùng cho trợ lý hội thoại trong DM. Tin dài tự tách. */
 export async function botPost(channel: string, text: string, threadTs?: string): Promise<void> {
-  const p: any = { channel, text, unfurl_links: "false" };
-  if (threadTs) p.thread_ts = threadTs;
-  const j = await call("bot", "chat.postMessage", p, { post: true });
-  if (!j.ok) throw new Error(`botPost: ${j.error}`);
+  for (const part of splitForSlack(text)) {
+    const p: any = { channel, text: part, unfurl_links: "false" };
+    if (threadTs) p.thread_ts = threadTs;
+    const j = await call("bot", "chat.postMessage", p, { post: true });
+    if (!j.ok) throw new Error(`botPost: ${j.error}`);
+  }
 }
 
 /** Ngữ cảnh thread (text các message khác, bỏ message gốc) — đọc bằng user_token. */
@@ -228,8 +244,10 @@ export async function userName(id: string): Promise<string> {
 // elon là danh tính riêng, không giả danh Sam. ----
 
 export async function postToSam(text: string): Promise<void> {
-  const j = await call("bot", "chat.postMessage", { channel: SAM_DM, text, unfurl_links: "false" } as any, {
-    post: true,
-  });
-  if (!j.ok) throw new Error(`chat.postMessage failed: ${j.error}`);
+  for (const part of splitForSlack(text)) {
+    const j = await call("bot", "chat.postMessage", { channel: SAM_DM, text: part, unfurl_links: "false" } as any, {
+      post: true,
+    });
+    if (!j.ok) throw new Error(`chat.postMessage failed: ${j.error}`);
+  }
 }

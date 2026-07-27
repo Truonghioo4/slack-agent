@@ -82,6 +82,27 @@ bun run runner.ts checklist   # 18:00
 bun test                      # unit test helper thuần
 ```
 
+## Format tin nhắn Slack (`lib/format.ts`)
+
+Claude CLI xuất **Markdown**, Slack đọc **mrkdwn** — khác nhau thật sự, để nguyên là tin nhắn đầy `**` và `##` sống sượng.
+
+| Markdown | → mrkdwn |
+|---|---|
+| `**đậm**`, `__đậm__` | `*đậm*` |
+| `*nghiêng*` | `_nghiêng_` |
+| `# Tiêu đề` | `*Tiêu đề*` (Slack không có heading) |
+| `[text](url)` | `<url\|text>` |
+| `~~bỏ~~` | `~bỏ~` |
+| `- bullet` | `• bullet` |
+| bảng `\|a\|b\|` | code block (Slack KHÔNG render bảng, monospace mới thẳng cột) |
+| `---` | `──────────` |
+
+Nội dung trong ``` và `` ` `` được cất ra trước mọi phép thay thế → không bị đụng.
+
+⚠️ **`toMrkdwn` CHỈ áp cho output của LLM.** Chuỗi tự viết trong repo (`📌 deadline *31/07*`…) đã là mrkdwn sẵn — chạy hàm này lên chúng sẽ biến `*đậm*` thành `_nghiêng_`.
+
+**Tin dài tự tách** (`splitForSlack`, ngưỡng 3800): Slack cho 40k ký tự nhưng quá ~4k là bị gập "Show more". Cắt ở ranh giới dòng, **không bao giờ để hở code fence** (cắt giữa block thì đóng ``` rồi mở lại ở phần sau), đánh số `(phần i/n)`. Áp ở tầng gửi (`postThread`/`postToSam`/`botPost`) nên mọi message đều được bảo vệ, kể cả digest dài.
+
 ## Kiến trúc
 ```
 runner.ts        # heartbeat | digest | checklist | scan | seed
@@ -90,6 +111,7 @@ lib/llm.ts       # spawn claude CLI (alias model = latest tier)
 lib/slack.ts     # READ bằng user_token (search.messages, reactions.get, conversations.replies, getPermalink, users.info) + auto-refresh
                  # WRITE toàn bộ bằng bot_token/xoxb (chat.postMessage thread & DM, reactions, join) → elon nói bằng danh tính riêng
 lib/parse.ts     # deadline math + mốc 80/100/120 + extractJson (helper thuần, có test)
+lib/format.ts    # Markdown -> mrkdwn + cắt tin dài (helper thuần, có test)
 lib/store.ts     # data/tasks.json (gitignored)
 ```
 

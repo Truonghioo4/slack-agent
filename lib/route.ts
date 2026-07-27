@@ -2,6 +2,7 @@
 
 import { runClaude } from "./llm.ts";
 import { extractJson } from "./parse.ts";
+import { toMrkdwn } from "./format.ts";
 
 export type Lane = "FOLLOW_UP" | "REMIND_ME" | "ACTION_NOW" | "QUESTION" | "IGNORE";
 
@@ -148,7 +149,7 @@ YÊU CẦU BỊ DỪNG:
 """${request}"""`;
   const { stdout, exitCode } = await runClaude(prompt, "haiku", { timeoutMs: 90000, noTools: true });
   if (exitCode !== 0 || !stdout) return fallback;
-  return `⏱️ *Quá ${EXEC_TIMEOUT_MIN} phút — elon đã dừng việc này*\n${stdout.split(/\n+\[RECAP\]/)[0].trim()}`;
+  return `⏱️ *Quá ${EXEC_TIMEOUT_MIN} phút — elon đã dừng việc này*\n${toMrkdwn(stdout.split(/\n+\[RECAP\]/)[0])}`;
 }
 
 /** Thực thi lane ACTION_NOW / QUESTION. */
@@ -166,6 +167,6 @@ YÊU CẦU CỦA SAM:
   });
   if (timedOut) return { text: await timeoutNotice(text, tier), timedOut: true };
   if (exitCode !== 0 || !stdout) return { text: "(elon chưa xử lý được yêu cầu này — xem log)", timedOut: false };
-  // bỏ block [RECAP] mà CLAUDE.md ép claude CLI thêm vào
-  return { text: stdout.split(/\n+\[RECAP\]/)[0].trim(), timedOut: false };
+  // bỏ block [RECAP] mà CLAUDE.md ép claude CLI thêm vào, rồi Markdown -> mrkdwn
+  return { text: toMrkdwn(stdout.split(/\n+\[RECAP\]/)[0]), timedOut: false };
 }
