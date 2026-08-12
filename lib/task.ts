@@ -12,12 +12,14 @@ export function baseRecord(
   createdMs: number,
   lane: Lane,
   permalink: string,
-  done?: string
+  done?: string,
+  threadTs?: string
 ): Task {
   return {
     id,
     channel,
     ts,
+    threadTs: threadTs && threadTs !== ts ? threadTs : undefined,
     permalink,
     lane,
     content: "",
@@ -71,11 +73,12 @@ export async function buildFollowup(
   m: SearchMatch,
   createdMs: number,
   route: Route,
-  permalink: string
+  permalink: string,
+  threadTs?: string
 ): Promise<Task> {
   const assignees = await resolveAssignees(m.text, route.lane as Lane);
   const dl = deadlineToMs(route.deadline);
-  const rec = baseRecord(id, m.channelId, m.ts, createdMs, route.lane as Lane, permalink);
+  const rec = baseRecord(id, m.channelId, m.ts, createdMs, route.lane as Lane, permalink, undefined, threadTs);
   rec.content = cleanContent(route.content || m.text, assignees);
   rec.assignees = assignees;
   if (dl) {

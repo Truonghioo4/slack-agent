@@ -160,10 +160,17 @@ async function heartbeat() {
   await scan(s); // lưới an toàn cho mention daemon bỏ sót
 
   for (const t of openTasks(s)) {
-    const replies = await samThreadReplies(t.channel, t.ts);
+    // Đọc thread GỐC (t.threadTs) khi mention là reply: Sam thường react ✅ / gõ "done" ở
+    // message gốc chứ không phải đúng cái reply đã sinh ra task. Chỉ tính reply SAU khi task
+    // được tạo — reply cũ hơn không thể là lệnh đóng việc chưa giao.
+    const root = t.threadTs ?? t.ts;
+    const replies = (await samThreadReplies(t.channel, root)).filter(
+      (r) => parseFloat(r.ts) > parseFloat(t.ts)
+    );
 
     // 1. đóng task?
-    const reacted = await samReacted(t.channel, t.ts);
+    const reacted =
+      (await samReacted(t.channel, t.ts)) || (root !== t.ts && (await samReacted(t.channel, root)));
     if (reacted || replies.some((r) => isDoneReply(r.text))) {
       t.status = "done";
       t.doneReason = reacted ? "reaction" : "thread-comment";

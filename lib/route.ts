@@ -34,8 +34,15 @@ CÁC LUỒNG:
 - FOLLOW_UP: Sam GIAO việc cho NGƯỜI KHÁC và muốn elon theo dõi/nhắc tiến độ.
 - REMIND_ME: Sam muốn elon NHẮC CHÍNH SAM làm gì đó (không giao ai khác).
 
+LUẬT ƯU TIÊN CAO NHẤT — LỆNH DỪNG:
+Nếu Sam bảo NGƯNG theo dõi ("stop fu", "stop", "dừng fu", "ngừng nhắc", "thôi fu",
+"huỷ fu", "bỏ theo dõi", "khỏi fu nữa", "done rồi khỏi nhắc"…) → lane = "IGNORE",
+content = "(lệnh dừng theo dõi)". TUYỆT ĐỐI KHÔNG xếp FOLLOW_UP/REMIND_ME dù câu có chữ "fu":
+câu bảo DỪNG mà tạo task mới thì Sam bị nhắc mãi việc anh vừa bảo bỏ. Luật này THẮNG luật "fu" bên dưới.
+
 LUẬT ƯU TIÊN — "fu":
 Sam viết "fu", "f/u", "fu giúp", "follow up", "follow-up", "theo dõi giúp", "nhắc giúp"
+(và KHÔNG mang ý dừng ở luật trên)
 → BẮT BUỘC là FOLLOW_UP (hoặc REMIND_ME nếu việc rõ ràng là của chính Sam).
 TUYỆT ĐỐI KHÔNG xếp IGNORE, kể cả khi câu rất ngắn hoặc không nêu việc gì cụ thể
 (vd chỉ "fu giúp anh"). Khi câu thiếu nội dung việc → lấy việc từ NGỮ CẢNH XUNG QUANH;

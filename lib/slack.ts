@@ -219,10 +219,13 @@ export async function threadContext(channel: string, threadTs: string, excludeTs
     .slice(0, 3000);
 }
 
-/** Reply đóng task: Sam nói done/xong/finish + có mention @elon. */
+/** Reply đóng task: Sam nói done/xong/finish HOẶC bảo dừng theo dõi (stop fu, thôi fu, huỷ fu…)
+ *  + có mention @elon. "stop fu" trước đây rơi vào luật "fu = FOLLOW_UP" nên chính câu bảo DỪNG
+ *  lại đẻ ra task mới (case #sam-daily-digest 2026-08-12) — giờ nó đóng task. */
+export const STOP_KW = /\b(stop|cancel|halt)\b|dừng|ngừng|thôi (fu|follow|theo dõi|nhắc)|huỷ|hủy|bỏ (fu|follow|theo dõi|qua đi)/i;
 export function isDoneReply(text: string): boolean {
   const kw = /\b(done|finish|finished)\b|xong|hoàn thành/i;
-  return kw.test(text) && text.includes(`<@${ELON_UID}>`);
+  return (kw.test(text) || STOP_KW.test(text)) && text.includes(`<@${ELON_UID}>`);
 }
 
 export async function getPermalink(channel: string, ts: string): Promise<string> {

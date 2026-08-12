@@ -14,6 +14,7 @@ export interface Task {
   id: string; // `${channel}:${ts}`
   channel: string;
   ts: string;
+  threadTs?: string; // thread gốc nếu mention là REPLY (≠ ts). Sam react/đóng thường nhắm message GỐC.
   permalink: string;
   lane: Lane;
   content: string;
@@ -96,6 +97,31 @@ export function knownIds(): Set<string> {
 
 /** doneReason đánh dấu 1 dòng inbox là LỆNH ĐÓNG task, không phải task mới. */
 export const CLOSE_MARKER = "thread-done-realtime";
+
+/** MỌI task đang mở thuộc cùng 1 thread — kể cả task sinh ra từ chính REPLY trong thread đó.
+ *  Có hàm này vì `findOpenTask(channel:threadTs)` chỉ khớp task tạo từ message GỐC: Sam mention
+ *  @elon giữa thread thì task mang ts của reply, nên "done @elon" sau đó không tìm thấy task nào
+ *  → task treo mãi và digest nhắc hoài (case #sam-daily-digest 2026-08-12). */
+export function findOpenTasksInThread(channel: string, threadTs: string): Task[] {
+  const inThread = (t: Task) => t.channel === channel && (t.threadTs === threadTs || t.ts === threadTs);
+  const byId = new Map<string, Task>();
+  for (const t of Object.values(load().tasks)) if (t.status === "open" && inThread(t)) byId.set(t.id, t);
+  if (existsSync(INBOX_PATH)) {
+    for (const line of readFileSync(INBOX_PATH, "utf-8").split("\n")) {
+      const s = line.trim();
+      if (!s) continue;
+      try {
+        const r: Task = JSON.parse(s);
+        if (!inThread(r)) continue;
+        if (r.doneReason === CLOSE_MARKER || r.status !== "open") byId.delete(r.id);
+        else byId.set(r.id, r);
+      } catch {
+        /* bỏ dòng hỏng */
+      }
+    }
+  }
+  return [...byId.values()];
+}
 
 /** Daemon gọi: task đang mở với id này? Xem cả tasks.json lẫn inbox chưa drain
  *  (task vừa tạo giữa 2 nhịp heartbeat còn nằm trong inbox). */

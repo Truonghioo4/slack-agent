@@ -11,7 +11,7 @@ import { SocketModeClient } from "@slack/socket-mode";
 import { readFileSync, appendFileSync } from "fs";
 import { routeMention, executeMention, summarizeStatusReport, EXEC_TIMEOUT_MIN } from "./lib/route.ts";
 import { buildFollowup, baseRecord } from "./lib/task.ts";
-import { appendInbox, knownIds, findOpenTask, CLOSE_MARKER } from "./lib/store.ts";
+import { appendInbox, knownIds, findOpenTask, findOpenTasksInThread, CLOSE_MARKER } from "./lib/store.ts";
 import {
   postThread,
   postToSam,
@@ -69,16 +69,22 @@ async function handleMention(event: any) {
   // Ghi close-marker vào inbox; heartbeat áp vào tasks.json (chỉ heartbeat được ghi file đó).
   const threadTs: string = event.thread_ts ?? "";
   if (threadTs && threadTs !== ts && isDoneReply(text)) {
-    const parent = findOpenTask(`${channel}:${threadTs}`);
-    if (parent) {
-      appendInbox({ ...parent, status: "done", doneReason: CLOSE_MARKER, doneAt: new Date().toISOString() });
+    // Đóng MỌI task mở trong thread — kể cả task sinh từ 1 reply trước đó (ts ≠ threadTs),
+    // không chỉ task gắn với message gốc. Thiếu vế này thì "stop fu" đẻ task rồi "done" không đóng nổi.
+    const parents = findOpenTasksInThread(channel, threadTs);
+    if (parents.length) {
+      const doneAt = new Date().toISOString();
+      for (const p of parents) appendInbox({ ...p, status: "done", doneReason: CLOSE_MARKER, doneAt });
       await botUnreact(channel, ts, "eyes");
       await botReact(channel, ts, "white_check_mark"); // ✅ trên chính câu "done"
       // Gỡ MỌI reaction trạng thái đang mở trên message gốc (📌 có deadline / ❓ đang chờ hạn),
       // không thì message vừa ☑️ đã đóng lại vừa ❓ như còn chờ.
+      for (const p of parents) {
+        for (const r of ["pushpin", "question", "eyes"]) await botUnreact(channel, p.ts, r);
+      }
       for (const r of ["pushpin", "question", "eyes"]) await botUnreact(channel, threadTs, r);
       await botReact(channel, threadTs, "ballot_box_with_check"); // ☑️ task đã đóng
-      log(`  → CLOSE ${channel}:${threadTs} — ${parent.content.slice(0, 50)}`);
+      log(`  → CLOSE ${parents.length} task trong thread ${channel}:${threadTs}`);
       return;
     }
     log(`  done-reply nhưng không thấy task mở ${channel}:${threadTs} → xử lý như mention thường`);
@@ -129,7 +135,7 @@ async function handleMention(event: any) {
 
   // FOLLOW_UP / REMIND_ME
   const m: SearchMatch = { channelId: channel, channelName: channel, ts, user: SAM_UID, text, permalink };
-  const rec = await buildFollowup(id, m, createdMs, route, permalink);
+  const rec = await buildFollowup(id, m, createdMs, route, permalink, threadTs);
   appendInbox(rec);
   await botUnreact(channel, ts, "eyes");
   if (rec.needsDeadline) {
