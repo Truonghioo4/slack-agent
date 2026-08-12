@@ -18,9 +18,12 @@ const env = {
 const job = (name, arg, cron) => ({
   name,
   cwd: DIR,
-  script: "runner.ts",
-  args: arg,
-  interpreter: BUN,
+  // Gọi THẲNG binary bun (interpreter "none"). Đặt `interpreter: BUN` thì pm2 chạy qua
+  // ProcessContainerForkBun.js → `require()` runner.ts và chết ngay vì file có top-level await
+  // ("require() async module ... is unsupported").
+  script: BUN,
+  args: `run runner.ts ${arg}`,
+  interpreter: "none",
   autorestart: false,
   cron_restart: cron,
   env,

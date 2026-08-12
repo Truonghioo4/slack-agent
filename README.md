@@ -138,18 +138,30 @@ Bot events cần bật tại https://api.slack.com/apps/A0AT937KGTC/event-subscr
 
 Mẫu manifest tham chiếu (app anh em): `30-projects/sam-pa/SLACK-SCOPES.md:168-181`.
 
-## Deploy (Mac Mini home)
-4 launchd job symlink từ folder này:
-| Label | Lịch | Runtime |
-|-------|------|---------|
-| `com.avada.elon-daemon` | KeepAlive (real-time) | **node** |
-| `com.avada.elon-followup` | mỗi 30 phút | bun |
-| `com.avada.elon-followup-digest` | 08:45 | bun |
-| `com.avada.elon-followup-checklist` | 18:00 | bun |
+## Deploy (Mac Mini home) — pm2
+
+4 app trong `ecosystem.config.cjs` (**đã bỏ launchd từ 2026-08-12**):
+| App pm2 | Lịch | Runtime | Trạng thái bình thường |
+|---------|------|---------|------------------------|
+| `elon-daemon` | chạy liên tục (real-time) | **node** | `online` |
+| `elon-heartbeat` | `*/30 * * * *` | bun | `stopped` giữa 2 nhịp |
+| `elon-digest` | `45 8 * * *` | bun | `stopped` giữa 2 nhịp |
+| `elon-checklist` | `0 18 * * *` | bun | `stopped` giữa 2 nhịp |
+
+3 job cron để `autorestart:false` + `cron_restart` → chạy xong tự exit, nên **`stopped` là đúng, không phải lỗi**.
+
+```bash
+pm2 start ecosystem.config.cjs && pm2 save   # cài / cập nhật
+pm2 restart elon-daemon                      # sau khi sửa code
+pm2 logs elon-daemon --lines 50
+pm2 start elon-digest                        # chạy tay 1 nhịp
+```
+
+Reboot: `~/Library/LaunchAgents/com.avada.pm2-resurrect.plist` (RunAtLoad) chạy `pm2 resurrect` → dựng lại từ `pm2 save`. **Sửa ecosystem xong nhớ `pm2 save`**, không thì reboot quay về bản cũ.
 
 ⚠️ **`daemon.ts` phải chạy bằng Node, KHÔNG Bun.** Bun resolve `ws` về shim nội bộ của nó và `.ping()` vỡ (`undici.ping is not a function`) → socket rớt rồi reconnect **mỗi ~7 giây** vô hạn. Node dùng `ws@8` thật nên ổn định. Vì vậy relative import trong repo này để nguyên đuôi `.ts` (Node ESM bắt buộc; Bun vẫn chạy được) và không dùng `Bun.*` API. 3 job poll không đụng Socket Mode nên giữ bun.
 
-Log: `~/Library/Logs/com.avada.elon-*.log`. Registry: `jobs.json` (repo root).
+Log: `pm2 logs <app>` (file ở `~/.pm2/logs/`). Registry: `jobs.json` (repo root).
 
 ## Stage 2 (ĐÃ BUILD — real-time)
 `daemon.ts` — Socket Mode `com.avada.elon-daemon` (KeepAlive) trên Mac Mini:
