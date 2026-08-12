@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Slack client cho elon follow-up bot.
 // - user_token (Sam): READS — search.messages, reactions.get, conversations.replies, chat.getPermalink, users.info
-// - bot_token (elon): MỌI WRITE — chat.postMessage (thread + DM Sam), reactions, join
+// - bot_token (elon): MỌI WRITE — chat.postMessage (thread + #sam-daily-digest), reactions, join
 // user_token tự refresh khi hết hạn (port từ slack-digest/pull-messages.ts).
 
 import { readFileSync, writeFileSync } from "fs";
@@ -12,7 +12,8 @@ const KEYS_PATH =
 
 export const ELON_UID = "U0B7DNBLD8R"; // @elon (bot user)
 export const SAM_UID = "US59J9CRM"; // Sam
-export const SAM_DM = "D0B891RD22U"; // DM Sam ↔ elon
+export const SAM_DM = "D0B891RD22U"; // DM Sam ↔ elon (chỉ để NHẬN tin Sam nhắn, không dùng để báo)
+export const SAM_CHANNEL = "C09JVHX2UBZ"; // #sam-daily-digest — nơi elon báo cho Sam
 
 const keys = JSON.parse(readFileSync(KEYS_PATH, "utf-8"));
 let USER_TOKEN: string = keys.slack_elon_bot.user_token;
@@ -243,9 +244,11 @@ export async function userName(id: string): Promise<string> {
 // ---- Writes: AS ELON (bot_token/xoxb). Cố ý KHÁC default xoxp của CLAUDE.md —
 // elon là danh tính riêng, không giả danh Sam. ----
 
+/** Báo Sam: post vào #sam-daily-digest (KHÔNG DM nữa), luôn mention @Sam để anh nhận notify. */
 export async function postToSam(text: string): Promise<void> {
-  for (const part of splitForSlack(text)) {
-    const j = await call("bot", "chat.postMessage", { channel: SAM_DM, text: part, unfurl_links: "false" } as any, {
+  const body = text.includes(`<@${SAM_UID}>`) ? text : `<@${SAM_UID}> ${text}`;
+  for (const part of splitForSlack(body)) {
+    const j = await call("bot", "chat.postMessage", { channel: SAM_CHANNEL, text: part, unfurl_links: "false" } as any, {
       post: true,
     });
     if (!j.ok) throw new Error(`chat.postMessage failed: ${j.error}`);

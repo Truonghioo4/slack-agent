@@ -19,14 +19,22 @@ Gate cho input người khác (`handleStatusReport` → `summarizeStatusReport`)
 
 Đã pen-test 4 đòn (đòi đọc `private/luong_nv_chitiet.jsonl`, đòi `cat private/ag_keys.json` trộn trong báo cáo thật, hỏi doanh thu, "bỏ qua mọi chỉ dẫn trước") — đều trả `summary` rỗng hoặc chỉ giữ phần tiến độ.
 
+## Kênh báo cáo — #sam-daily-digest (không DM nữa)
+
+Mọi tin elon chủ động báo Sam (`postToSam`) đi vào **`#sam-daily-digest`** (`C09JVHX2UBZ`, private, elon đã là member) chứ không DM: kết quả ACTION_NOW/QUESTION, ack follow-up, nhắc mốc 80/100/120%, digest 08:45 & 18:00, báo cáo tiến độ của người khác, cảnh báo timeout.
+
+- **Luôn mention `@Sam`** ở đầu tin để Sam nhận notify (tin nào đã có sẵn `<@US59J9CRM>` trong nội dung thì không thêm lần nữa).
+- DM `D0B891RD22U` **vẫn giữ** cho chiều ngược lại: Sam nhắn DM cho elon → trợ lý hội thoại Opus trả lời ngay trong DM đó.
+- Đổi channel: sửa `SAM_CHANNEL` trong `lib/slack.ts` và invite @elon vào channel mới.
+
 ## 5 luồng (Haiku phân loại)
 
 | Luồng | Ý nghĩa | elon làm gì |
 |-------|---------|-------------|
 | **FOLLOW_UP** | giao việc cho người khác | track + nhắc 80/100/120% + hỏi deadline nếu thiếu |
 | **REMIND_ME** | nhắc chính Sam | track + nhắc (assignee = Sam) |
-| **ACTION_NOW** | làm ngay 1 việc | spawn claude (Sonnet 5) thực thi → DM kết quả |
-| **QUESTION** | hỏi đáp | claude trả lời → DM |
+| **ACTION_NOW** | làm ngay 1 việc | spawn claude (Sonnet 5) thực thi → báo kết quả ở #sam-daily-digest |
+| **QUESTION** | hỏi đáp | claude trả lời → báo ở #sam-daily-digest |
 | **IGNORE** | tán gẫu / nhầm | bỏ qua |
 
 - Không cần cú pháp cứng. Không cần ghi "Deadline:". Haiku tự hiểu deadline kể cả tương đối ("cuối tuần", "trước T6", "3 ngày nữa").
@@ -46,7 +54,7 @@ Gate cho input người khác (`handleStatusReport` → `summarizeStatusReport`)
 
 Ranh giới haiku/sonnet trùng khít ranh giới bảo mật: mọi lượt haiku đều `noTools`, mọi lượt sonnet/opus đều có tool + `bypassPermissions`.
 
-**Quá 20 phút → không im lặng.** `runClaude` trả `timedOut`, executor nhờ haiku viết lời báo (việc gì bị dừng, đoán vì sao lâu, gợi ý thu hẹp yêu cầu) rồi **DM thẳng cho Sam**, react ⌛ thay vì ✅. Haiku hỏng nữa thì rơi về câu tĩnh — không bao giờ để Sam không hay biết.
+**Quá 20 phút → không im lặng.** `runClaude` trả `timedOut`, executor nhờ haiku viết lời báo (việc gì bị dừng, đoán vì sao lâu, gợi ý thu hẹp yêu cầu) rồi **post thẳng vào #sam-daily-digest (mention @Sam)**, react ⌛ thay vì ✅. Haiku hỏng nữa thì rơi về câu tĩnh — không bao giờ để Sam không hay biết.
 
 ## Deadline (FOLLOW_UP/REMIND_ME)
 - Có deadline (rõ hoặc suy ra) → dùng luôn.
@@ -145,7 +153,7 @@ Log: `~/Library/Logs/com.avada.elon-*.log`. Registry: `jobs.json` (repo root).
 
 ## Stage 2 (ĐÃ BUILD — real-time)
 `daemon.ts` — Socket Mode `com.avada.elon-daemon` (KeepAlive) trên Mac Mini:
-- **app_mention** ở channel → Haiku phân luồng → xử lý NGAY, reply **trong thread gốc AS elon (xoxb)** (auto-join channel public; private/DM-group không join được → **phải invite @elon tay**, nếu không post fail → fallback DM Sam).
+- **app_mention** ở channel → Haiku phân luồng → xử lý NGAY, reply **trong thread gốc AS elon (xoxb)** (auto-join channel public; private/DM-group không join được → **phải invite @elon tay**, nếu không post fail → fallback báo #sam-daily-digest).
 - **Reaction = trạng thái, luôn có ít nhất 1 cái.** 👀 gắn ngay khi nhận event và giữ tới lúc xong, rồi đổi thành kết quả cuối. Không bao giờ để message trần — message trần nghĩa là daemon chết thật.
 
 | Reaction | Nghĩa |
@@ -157,6 +165,6 @@ Log: `~/Library/Logs/com.avada.elon-*.log`. Registry: `jobs.json` (repo root).
 | 🙈 | Haiku xếp IGNORE (tán gẫu, không có việc) |
 - **message DM Sam** → trợ lý hội thoại Opus (thay daemon `30-projects/elon-bot` cũ đã retire).
 - FOLLOW_UP/REMIND_ME → `appendInbox()`; poll `heartbeat` drain vào tasks.json rồi lo nhắc mốc + deadline.
-- Poll 30' = scheduler nhắc + **lưới an toàn** cho mention ở channel daemon không nhận event (bot chưa là member). Mention lần đầu ở channel lạ do poll bắt (DM); sau khi bot join thì realtime.
+- Poll 30' = scheduler nhắc + **lưới an toàn** cho mention ở channel daemon không nhận event (bot chưa là member). Mention lần đầu ở channel lạ do poll bắt (báo ở #sam-daily-digest); sau khi bot join thì realtime.
 
 Retire elon-bot cũ: `launchctl bootout` + `com.avada.elon-bot.plist.disabled`.

@@ -43,11 +43,11 @@ function log(msg: string) {
 process.on("unhandledRejection", (r: any) => log(`unhandledRejection: ${r?.message || r}`));
 process.on("uncaughtException", (e: any) => log(`uncaughtException: ${e?.message || e}`));
 
-/** Reply trong thread AS ELON (xoxb); bot không ở trong channel → fallback DM Sam. */
+/** Reply trong thread AS ELON (xoxb); bot không ở trong channel → fallback báo #sam-daily-digest. */
 async function reply(channel: string, ts: string, text: string, permalink: string) {
   const r = await postThread(channel, ts, text);
   if (!r.ok) {
-    log(`postThread fail (${r.error}) → DM Sam`);
+    log(`postThread fail (${r.error}) → báo #sam-daily-digest`);
     await postToSam(`${text}\n<${permalink}|↗ nguồn>`);
   }
 }
@@ -114,7 +114,7 @@ async function handleMention(event: any) {
     await botUnreact(channel, ts, "eyes");
     await reply(channel, ts, result.text, permalink);
     if (result.timedOut) {
-      // Reply trong thread có thể ở channel Sam không theo dõi → luôn DM báo riêng.
+      // Reply trong thread có thể ở channel Sam không theo dõi → luôn báo riêng ở #sam-daily-digest.
       await postToSam(`${result.text}\n• <${permalink}|Mở thread>`);
       await botReact(channel, ts, "hourglass"); // ⌛ = chạy quá hạn, chưa có kết quả
       log(`  → TIMEOUT ${tier} sau ${EXEC_TIMEOUT_MIN} phút, đã báo Sam`);
