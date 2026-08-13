@@ -7,12 +7,25 @@
 const DIR = "/Users/sam/Desktop/sources/ceo-brain/tools/slack-elon-bot";
 const BUN = "/Users/sam/.bun/bin/bun";
 const NODE = "/opt/homebrew/bin/node";
+
+// Token webhook đọc từ ag_keys.json (gitignored) chứ KHÔNG ghi thẳng vào file này — file này
+// được commit. Thiếu token thì signal server vẫn lên nhưng từ chối mọi webhook (fail-closed).
+function signalsToken() {
+  try {
+    return JSON.parse(require("fs").readFileSync(`${process.env.HOME || "/Users/sam"}/Desktop/sources/ceo-brain/private/ag_keys.json`, "utf8")).signals_webhook.token;
+  } catch {
+    return "";
+  }
+}
+
 const env = {
   HOME: "/Users/sam",
   TZ: "Asia/Ho_Chi_Minh",
   PATH: "/Users/sam/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
   BUN_NO_AUTO_INSTALL: "1",
   DO_NOT_TRACK: "1",
+  SIGNALS_WEBHOOK_TOKEN: signalsToken(),
+  SIGNALS_PORT: "8787",
 };
 
 const job = (name, arg, cron) => ({
