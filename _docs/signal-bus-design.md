@@ -132,6 +132,23 @@ Khớp keyword → Haiku xác minh có thật là sự cố không (tránh bắt
 Sam sẽ dựng tại **signal.avada.net / appstoretracking.avada.net**. Bus chỉ poll kết quả.
 Trigger: đổi ≥ 3 bậc trên keyword đang track · rơi khỏi trang 1 (rank > 10) · đối thủ vượt mặt.
 
+## Định tuyến — chốt 2026-08-13
+
+**Một channel duy nhất: `#sam-signal` (`C0BQRF8EPLY`, private, elon bot đã là member).**
+Không tạo 5 channel `#signal-<bu>` — với ~20 signal/tuần thì 5 channel sẽ có channel chết.
+Signal ghi rõ BU trong nội dung; Tier A thì mention thêm PM tương ứng.
+
+| BU | PM nhận mention | Slack UID |
+|---|---|---|
+| Falcon | Sam (PM) + linhnq (shadow PM) | `US59J9CRM` + `U072306RQ7L` |
+| Solar | SonNV/Mike · TL hoangnd | `sonnv@avadagroup.com` · `hoangnd@avada.io` |
+| Starlink | CTO anhnt (không có PM riêng) | `U011EFCAPQ8` |
+| Tesla (Chatty) | Quách Thanh Tùng — `tungqt@avada.io` | `U01NJA7R38C` |
+| X-Team (AOV) | Hà Quang Huy — `huyhq@avada.io` | `U073LBLKHTN` |
+
+Post bằng **bot_token** (đây là notification system nên phải nhận diện rõ là Elon Bot, không phải Sam).
+`#sam-daily-digest` (`C09JVHX2UBZ`) giữ nguyên vai trò cũ: digest follow-up @elon, không trộn signal vào.
+
 ## Dead-man switch (bắt buộc)
 
 Phát hiện 2026-08-13: Mac Mini **offline 7 tiếng**, kéo theo `s200-health`, `slack-digest`,
