@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { clearConfigCache } from "./config.ts";
-import { evaluate } from "./rules.ts";
+import { evaluate, revertEmission } from "./rules.ts";
 import { emptyState, loadState, saveState, statePath } from "./store.ts";
 import type { Rule, Signal } from "./types.ts";
 
@@ -190,4 +190,39 @@ test("notify khi đã vượt trần thì KHÔNG bị đánh dấu degraded (kh�
 
   const out = evaluate(signal(), [rule({ tier: "notify" })], NOW);
   expect(out).toMatchObject({ action: "emitted", tier: "notify", degraded: false });
+});
+
+// Regression 2026-08-13: post Slack lỗi mà không hoàn tác state = alert bị dedupe nuốt vĩnh viễn.
+test("revertEmission trả state về đúng trạng thái trước khi phát", () => {
+  const r = [rule({ tier: "act", cooldownMs: 60_000 })];
+  writeConfig({ budgets: { nexus: 1_000 }, tierCost: { notify: 0, summarize: 5, act: 10 } });
+
+  const first = evaluate(signal(), r, NOW);
+  expect(first.action).toBe("emitted");
+  const emission = (first as { emission?: any }).emission;
+  expect(emission).toBeDefined();
+
+  // Chưa hoàn tác: lần thứ hai bị chặn vì trùng.
+  expect(evaluate(signal(), r, NOW + 1).action).toBe("dropped");
+
+  revertEmission(emission, NOW + 2);
+
+  // Đã hoàn tác: đúng signal đó gửi lại được, và ngân sách không bị tính hai lần.
+  const retry = evaluate(signal(), r, NOW + 3);
+  expect(retry.action).toBe("emitted");
+  expect(loadState().budget.nexus.spent).toBe(10);
+});
+
+test("revertEmission khôi phục cờ exhausted về false, không nuốt cảnh báo lần sau", () => {
+  writeConfig({ budgets: { nexus: 10 }, tierCost: { notify: 0, summarize: 5, act: 10 } });
+  const state = emptyState();
+  state.budget.nexus = { day: "2026-01-01", spent: 10, exhaustedNotified: false };
+  saveState(state, NOW, statePath());
+
+  const out = evaluate(signal(), [rule({ tier: "act" })], NOW);
+  expect(out).toMatchObject({ reason: "budget-exhausted" });
+  expect(loadState().budget.nexus.exhaustedNotified).toBe(true);
+
+  revertEmission((out as { emission?: any }).emission, NOW + 1);
+  expect(loadState().budget.nexus.exhaustedNotified).toBe(false);
 });

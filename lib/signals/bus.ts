@@ -3,7 +3,7 @@
 import { CATALOG } from "./catalog.ts";
 import { getConfig } from "./config.ts";
 import { formatSignal } from "./format.ts";
-import { evaluate } from "./rules.ts";
+import { evaluate, revertEmission } from "./rules.ts";
 import { appendDeferred, loadState } from "./store.ts";
 import type { Outcome, Rule, Signal } from "./types.ts";
 
@@ -62,6 +62,10 @@ export async function emit(signal: Signal, rules: Rule[] = CATALOG, now = Date.n
     await postSignal(getConfig().channel, formatted.text, formatted.blocks);
   } catch (error) {
     console.error(`[signals] Không post được Slack: ${error instanceof Error ? error.message : String(error)}`);
+    // Trả state về trước khi phát. Không hoàn tác thì lần Grafana retry cùng alert sẽ rơi vào
+    // `duplicate` và alert biến mất luôn — với hệ cảnh báo, mất alert tệ hơn gửi trùng.
+    if (outcome.emission) revertEmission(outcome.emission, now);
+    return { action: "failed", reason: "post-failed" };
   }
 
   if (outcome.reason === "budget-exhausted") {

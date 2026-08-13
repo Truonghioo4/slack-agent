@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { dayInTimeZone, getConfig, isQuietHours } from "./config.ts";
 import { appendEmitted, loadState, saveState } from "./store.ts";
-import type { Outcome, Rule, Signal, Tier } from "./types.ts";
+import type { Emission, Outcome, Rule, Signal, Tier } from "./types.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TIER_ORDER: Tier[] = ["notify", "summarize", "act"];
@@ -61,6 +61,9 @@ export function evaluate(signal: Signal, rules: Rule[], now: number): Outcome {
   let reason: string | undefined;
 
   const exhausted = budget.spent >= cap;
+  // Chụp TRƯỚC khi khối bên dưới có thể bật cờ — chụp sau thì revert khôi phục nhầm `true`
+  // và cảnh báo "hết ngân sách" bị nuốt vĩnh viễn.
+  const prevExhausted = budget.exhaustedNotified;
 
   // Quy tắc mềm 70%: `act` quá đắt khi ngân sách đã cạn 2/3. `critical` được miễn.
   if (budget.spent >= cap * 0.7 && tier === "act" && signal.severity !== "critical") {
@@ -81,11 +84,44 @@ export function evaluate(signal: Signal, rules: Rule[], now: number): Outcome {
     reason = "budget-exhausted";
   }
 
+  const emission: Emission = {
+    key,
+    idem: idempotency,
+    source: signal.source,
+    cost: config.tierCost[tier],
+    day,
+    prevFired: state.lastFired[key],
+    prevStreak: state.streak[key] ?? 0,
+    prevSpent: budget.spent,
+    prevExhausted,
+  };
+
   state.seen[idempotency] = now;
   state.lastFired[key] = now;
   state.streak[key] = nextStreak;
   budget.spent += config.tierCost[tier];
   saveState(state, now);
   appendEmitted({ now, signal, tier, degraded, reason });
-  return { action: "emitted", tier, degraded, ...(reason ? { reason } : {}) };
+  return { action: "emitted", tier, degraded, ...(reason ? { reason } : {}), emission };
+}
+
+/**
+ * Hoàn tác một lần phát khi gửi Slack thất bại, để lần retry kế tiếp không bị coi là trùng.
+ * Cố ý KHÔNG xoá dòng trong `signals-emitted.jsonl`: đó là nhật ký append-only ghi lại
+ * "đã quyết định phát", còn việc gửi hỏng là sự kiện khác — xoá đi là mất dấu vết sự cố.
+ */
+export function revertEmission(emission: Emission, now: number): void {
+  const state = loadState();
+  delete state.seen[emission.idem];
+  if (emission.prevFired === undefined) delete state.lastFired[emission.key];
+  else state.lastFired[emission.key] = emission.prevFired;
+  if (emission.prevStreak === 0) delete state.streak[emission.key];
+  else state.streak[emission.key] = emission.prevStreak;
+
+  const budget = state.budget[emission.source];
+  if (budget && budget.day === emission.day) {
+    budget.spent = emission.prevSpent;
+    budget.exhaustedNotified = emission.prevExhausted;
+  }
+  saveState(state, now);
 }

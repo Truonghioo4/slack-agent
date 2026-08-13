@@ -67,11 +67,28 @@ test("emitted post Slack bằng poster đã inject", async () => {
   expect(posted[0].text).toContain("CPU cao");
 });
 
-test("lỗi Slack không làm emit throw và outcome vẫn được trả", async () => {
+test("lỗi Slack: emit không throw, trả failed thay vì emitted", async () => {
   setSignalPosterForTesting(async () => {
     throw new Error("mạng lỗi");
   });
-  await expect(emit(signal(), [rule()], NOW)).resolves.toMatchObject({ action: "emitted", tier: "notify" });
+  // Trả "emitted" khi chưa gửi được là nói dối caller — server sẽ đếm nhầm vào `emitted`.
+  await expect(emit(signal(), [rule()], NOW)).resolves.toEqual({ action: "failed", reason: "post-failed" });
+});
+
+test("lỗi Slack rồi retry: signal y hệt vẫn gửi lại được, không bị dedupe nuốt", async () => {
+  setSignalPosterForTesting(async () => {
+    throw new Error("mạng lỗi");
+  });
+  await expect(emit(signal(), [rule()], NOW)).resolves.toEqual({ action: "failed", reason: "post-failed" });
+
+  // Grafana retry cùng alert. Nếu state không được hoàn tác thì đây sẽ là `dropped: duplicate`
+  // và cảnh báo mất luôn — đúng kịch bản tệ nhất của một hệ alerting.
+  const posted: Array<{ text: string }> = [];
+  setSignalPosterForTesting(async (_channel, text) => {
+    posted.push({ text });
+  });
+  await expect(emit(signal(), [rule()], NOW + 1_000)).resolves.toMatchObject({ action: "emitted" });
+  expect(posted).toHaveLength(1);
 });
 
 test("deferred được ghi vào file JSONL riêng", async () => {
