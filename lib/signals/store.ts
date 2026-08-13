@@ -23,6 +23,11 @@ export function emittedPath(path = statePath()): string {
   return join(dirname(path), "signals-emitted.jsonl");
 }
 
+/** Nhật ký các signal bị hoãn trong quiet hours để digest sau này có thể gom lại. */
+export function deferredPath(path = statePath()): string {
+  return join(dirname(path), "signals-deferred.jsonl");
+}
+
 function normalize(value: unknown): SignalState {
   if (!value || typeof value !== "object" || Array.isArray(value)) return emptyState();
   const raw = value as Partial<SignalState>;
@@ -69,6 +74,12 @@ export function saveState(state: SignalState, now: number, path = statePath()): 
 
 /** Nhật ký append-only cho các signal thực sự đã phát. */
 export function appendEmitted(record: unknown, path = emittedPath()): void {
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, JSON.stringify(record) + "\n");
+}
+
+/** Nhật ký append-only cho signal bị defer, tách riêng khỏi các signal đã phát. */
+export function appendDeferred(record: unknown, path = deferredPath()): void {
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, JSON.stringify(record) + "\n");
 }
