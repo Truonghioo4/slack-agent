@@ -127,3 +127,20 @@ test("content-length rác không chặn nhầm request hợp lệ", async () => 
   expect(res.status).toBe(200);
   expect(emitted).toHaveLength(1);
 });
+
+// Regression 2026-08-13: emit trả `failed` mà server vẫn 200 thì Grafana coi như đã giao xong
+// và không retry — alert mất đúng lúc Slack đang sự cố.
+test("có signal failed thì trả 502 để Grafana còn retry", async () => {
+  process.env.SIGNALS_WEBHOOK_TOKEN = "correct-token";
+  handler = undefined;
+  startSignalServer(0, {
+    now: () => NOW,
+    emit: async (): Promise<Outcome> => ({ action: "failed", reason: "post-failed" }),
+    serverFactory: (nextHandler) => {
+      handler = nextHandler;
+      return { listen: () => {}, close: () => {}, address: () => ({ port: 1 }) };
+    },
+  });
+  const res = await request("POST", "/webhook/grafana", { "x-signal-token": "correct-token" }, payload());
+  expect(res).toMatchObject({ status: 502, body: { ok: false, error: "post-failed", failed: 1 } });
+});

@@ -110,7 +110,16 @@ export function startSignalServer(port = Number(process.env.SIGNALS_PORT ?? 8787
       const signals = parseGrafanaWebhook(await readJson(request), receivedAt);
       const outcomes = await Promise.all(signals.map((signal) => emitSignal(signal)));
       lastSignalAt = receivedAt;
-      sendJson(response, 200, { ok: true, emitted: outcomes.filter((outcome) => outcome.action === "emitted").length });
+      const emitted = outcomes.filter((outcome) => outcome.action === "emitted").length;
+      const failed = outcomes.filter((outcome) => outcome.action === "failed").length;
+      // Trả 502 khi có signal chưa gửi được: `emit` đã hoàn tác state nên retry sẽ đi tiếp,
+      // nhưng chỉ khi Grafana BIẾT là hỏng. Trả 200 ở đây là bảo Grafana "xong rồi" và
+      // nó sẽ không gửi lại — alert mất đúng vào lúc Slack đang có sự cố.
+      if (failed > 0) {
+        sendJson(response, 502, { ok: false, error: "post-failed", emitted, failed });
+        return;
+      }
+      sendJson(response, 200, { ok: true, emitted });
     } catch (error) {
       if (error instanceof BodyTooLargeError) {
         sendJson(response, 413, { ok: false, error: "body-too-large" });
