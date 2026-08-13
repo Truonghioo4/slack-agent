@@ -259,9 +259,26 @@ async function main() {
   await client.start();
   log(`elon-daemon running (posts AS ELON/xoxb; bỏ qua ${processed.size} id đã biết).`);
 
+  // Signal bus: webhook receiver trên loopback (Grafana/Crisp/GitLab) + heartbeat cho dead-man
+  // switch. Ký sinh vào daemon vì đây là process duy nhất chạy liên tục — và chạy Node, thứ mà
+  // giới hạn body của server cần (shim node:http của Bun nuốt throw giữa stream).
+  // Không có SIGNALS_WEBHOOK_TOKEN thì server vẫn lên nhưng từ chối mọi webhook (fail-closed).
+  let signalServer: { close(): void } | null = null;
+  if (process.env.SIGNALS_DISABLE !== "1") {
+    try {
+      const { startSignalServer } = await import("./lib/signals/server.ts");
+      signalServer = startSignalServer();
+      log(`signal bus listening on 127.0.0.1:${process.env.SIGNALS_PORT ?? 8787}`);
+    } catch (e: any) {
+      // Port bận hoặc module lỗi KHÔNG được kéo sập Socket Mode — đó mới là việc chính.
+      log(`signal bus không khởi động được: ${e?.message || e}`);
+    }
+  }
+
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, async () => {
       log(`${sig} — shutting down`);
+      signalServer?.close();
       await client.disconnect().catch(() => {});
       process.exit(0);
     });

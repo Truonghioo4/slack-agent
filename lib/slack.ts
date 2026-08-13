@@ -197,6 +197,18 @@ export async function botJoin(channel: string): Promise<void> {
   const j = await call("bot", "conversations.join", { channel }, { post: true });
   if (!j.ok && j.error !== "already_in_channel") console.error(`botJoin ${channel}: ${j.error}`);
 }
+/**
+ * Post AS ELON kèm Block Kit. `text` chỉ là fallback cho notification.
+ * KHÔNG tách tin như botPost: block đã có cấu trúc riêng, cắt đôi là vỡ layout —
+ * bên gọi phải tự giới hạn độ dài (Slack cho tối đa 50 block / tin).
+ */
+export async function botPostBlocks(channel: string, text: string, blocks: unknown[], threadTs?: string): Promise<void> {
+  const p: any = { channel, text, blocks, unfurl_links: "false" };
+  if (threadTs) p.thread_ts = threadTs;
+  const j = await call("bot", "chat.postMessage", p, { post: true });
+  if (!j.ok) throw new Error(`botPostBlocks: ${j.error}`);
+}
+
 /** Post AS ELON (bot) — dùng cho trợ lý hội thoại trong DM. Tin dài tự tách. */
 export async function botPost(channel: string, text: string, threadTs?: string): Promise<void> {
   for (const part of splitForSlack(text)) {

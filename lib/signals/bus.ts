@@ -21,8 +21,10 @@ async function postSignal(channel: string, text: string, blocks: unknown[]): Pro
   if (process.env.SIGNALS_DRY_RUN === "1") return;
 
   // Nạp trễ để dry-run/test không cần đọc file chứa Slack credential.
-  const { botPost } = await import("../slack.ts");
-  await botPost(channel, text);
+  // Phải là botPostBlocks: `botPost` chỉ gửi text nên nút "Mở" và link alert trong Block Kit
+  // bị vứt đi im lặng — signal tới nơi mà không bấm sang được dashboard.
+  const { botPostBlocks } = await import("../slack.ts");
+  await botPostBlocks(channel, text, blocks);
 }
 
 function budgetExhaustedSignal(signal: Signal, now: number): Signal {
