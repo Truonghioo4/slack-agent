@@ -161,10 +161,41 @@ cron chạy trượt thì thiếu file output để nhận ra, còn bus chết t
 
 ## Lộ trình
 
-| Phase | Nội dung | AI agent time |
-|---|---|---:|
-| 0 | Xoá 2 job chết, verify host | ✅ xong phần Air; còn chờ Mac Mini online |
-| 1 | `bus.ts` + `rules.ts` + SQLite + webhook receiver + dead-man switch; đấu Grafana trước | ~1,5h |
-| 2 | Convert `s200-health` + `elon-heartbeat`; nút Gửi/Sửa cho DM quá hạn | ~1,5h |
-| 3 | Poller nexus (sale + AARRR) + Crisp webhook | ~2h |
-| 4 | Poller Shopify ranking (sau khi signal.avada.net có API) + hybrid `weekly-maintenance` | ~1h |
+| Phase | Nội dung | Trạng thái |
+|---|---|---|
+| 0 | Xoá 2 job chết, verify host | ✅ xong (còn 2 plist trên Mini, chờ máy online) |
+| 1 | `bus` + `rules` + store + webhook receiver + dead-man switch + Grafana | ✅ **code xong, 73 test xanh** — chưa deploy |
+| 2 | Convert `s200-health` + `elon-heartbeat`; nút Gửi/Sửa cho DM quá hạn | chưa |
+| 3 | Poller nexus (sale + AARRR) + Crisp webhook | chờ token nexus |
+| 4 | Poller Shopify ranking (sau khi signal.avada.net có API) + hybrid `weekly-maintenance` | chờ Sam dựng tracker |
+
+### Phase 1 — đã có gì
+
+```
+lib/signals/types.ts      Signal, Rule, Emission, Outcome
+lib/signals/config.ts     signals.jsonc + hot-reload theo mtime, quiet hours theo tz
+lib/signals/store.ts      state JSON atomic + emitted/deferred JSONL + prune
+lib/signals/rules.ts      evaluate() 8 bước + revertEmission()
+lib/signals/format.ts     Block Kit, cắt theo giới hạn 3000 ký tự của Slack
+lib/signals/bus.ts        emit() — điểm vào duy nhất
+lib/signals/catalog.ts    4 rule khởi đầu (grafana firing/resolved, meta budget/deadman)
+lib/signals/sources/grafana.ts   parse webhook Grafana Unified Alerting
+lib/signals/server.ts     HTTP 127.0.0.1:8787, token auth, giới hạn body 2 lớp
+lib/signals/heartbeat.ts  nhịp cho dead-man switch
+scripts/signal-deadman.ts checker chạy Ở MÁY KHÁC
+daemon.ts                 +14 dòng khởi động bus (fail-open, không kéo sập Socket Mode)
+```
+
+### Còn phải làm để chạy thật (deployment)
+
+1. **Mac Mini online lại** — toàn bộ bus ký sinh vào `elon-daemon` ở đó.
+2. **Sinh `SIGNALS_WEBHOOK_TOKEN`** → lưu `ag_keys.json`, thêm vào block `env` của `ecosystem.config.cjs`.
+   Chưa có token thì server vẫn lên nhưng **từ chối mọi webhook** (fail-closed, cố ý).
+3. ⚠️ **Grafana không gọi tới `127.0.0.1:8787` được.** Grafana chạy trên `grafana.avada.net`, bus
+   nằm trên loopback của Mac Mini ở nhà. Cần chọn một trong hai:
+   - **cloudflared tunnel** cho riêng path `/webhook/*` (Sam đã có cloudflared ở nhiều nơi), hoặc
+   - **tách bus sang VM trên S200** và cho nó nói chuyện với daemon qua Slack thay vì in-process.
+   Đây là quyết định kiến trúc, chưa chốt.
+4. **Dead-man switch chạy ở đâu** — `scripts/signal-deadman.ts` phải chạy trên S200 (không phải Mac
+   Mini), nên cũng vướng đúng bài toán reachability ở mục 3.
+5. **Contact point trong Grafana** → trỏ về URL đã chọn, header `X-Signal-Token`.
