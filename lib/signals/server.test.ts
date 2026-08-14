@@ -150,15 +150,18 @@ test("có signal failed thì trả 502 để Grafana còn retry", async () => {
 
 interface BindProbe {
   calls: { port: number; host: string }[];
+  reported: string[];
   fail: (code: string) => void;
 }
 
 function startWithBindProbe(): BindProbe {
   const calls: { port: number; host: string }[] = [];
+  const reported: string[] = [];
   let onError: ((error: NodeJS.ErrnoException) => void) | undefined;
   startSignalServer(8788, {
     now: () => NOW,
     bindRetryDelayMs: 0,
+    onBindFailure: (message) => reported.push(message),
     emit: async (): Promise<Outcome> => ({ action: "emitted", tier: "notify", degraded: false }),
     serverFactory: () => ({
       listen: (port: number, host: string) => calls.push({ port, host }),
@@ -171,8 +174,17 @@ function startWithBindProbe(): BindProbe {
   });
   return {
     calls,
+    reported,
     fail: (code) => onError?.(Object.assign(new Error(code), { code })),
   };
+}
+
+/** Bắn lỗi bind `times` lần, chờ retry (đi qua setTimeout) giữa mỗi lần. */
+async function failRepeatedly(probe: BindProbe, code: string, times: number): Promise<void> {
+  for (let i = 0; i < times; i += 1) {
+    probe.fail(code);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 }
 
 test("mặc định vẫn bind loopback", () => {
@@ -190,21 +202,49 @@ test("SIGNALS_HOST đổi được địa chỉ bind", () => {
 test("IP tailnet chưa lên thì thử lại rồi rơi về loopback, không chết câm", async () => {
   process.env.SIGNALS_HOST = "100.105.144.109";
   const probe = startWithBindProbe();
-  for (let i = 0; i < 11; i += 1) {
-    probe.fail("EADDRNOTAVAIL");
-    await new Promise((resolve) => setTimeout(resolve, 0)); // retry đi qua setTimeout
-  }
+  await failRepeatedly(probe, "EADDRNOTAVAIL", 11);
   const hosts = probe.calls.map((call) => call.host);
   expect(hosts.filter((host) => host === "100.105.144.109")).toHaveLength(11);
   expect(hosts.at(-1)).toBe("127.0.0.1");
+  expect(probe.reported).toHaveLength(1);
   delete process.env.SIGNALS_HOST;
 });
 
-// Port bị chiếm là lỗi thật, không được âm thầm rơi về loopback rồi coi như xong.
-test("EADDRINUSE không kích hoạt fallback", () => {
+// Regression: `listen` báo lỗi qua event chứ không throw. Chỉ log rồi bỏ qua thì process vẫn
+// sống, log vẫn ghi "listening", mà không socket nào nhận webhook — cảnh báo mất im lặng.
+test("port bị chiếm: không fallback, nhưng phải báo ra ngoài", async () => {
   process.env.SIGNALS_HOST = "100.105.144.109";
   const probe = startWithBindProbe();
-  probe.fail("EADDRINUSE");
-  expect(probe.calls).toHaveLength(1);
+  await failRepeatedly(probe, "EADDRINUSE", 11);
+  expect(probe.calls.every((call) => call.host === "100.105.144.109")).toBe(true);
+  expect(probe.reported).toHaveLength(1);
+  expect(probe.reported[0]).toContain("EADDRINUSE");
+  delete process.env.SIGNALS_HOST;
+});
+
+// Báo lỗi mà ném thì không được kéo sập luôn tiến trình.
+test("onBindFailure ném lỗi vẫn không làm sập process", async () => {
+  process.env.SIGNALS_HOST = "100.105.144.109";
+  let onError: ((error: NodeJS.ErrnoException) => void) | undefined;
+  startSignalServer(8788, {
+    now: () => NOW,
+    bindRetryDelayMs: 0,
+    onBindFailure: () => {
+      throw new Error("slack chết");
+    },
+    emit: async (): Promise<Outcome> => ({ action: "emitted", tier: "notify", degraded: false }),
+    serverFactory: () => ({
+      listen: () => {},
+      close: () => {},
+      address: () => ({ port: 8788 }),
+      on: (_event: "error", listener: (error: NodeJS.ErrnoException) => void) => {
+        onError = listener;
+      },
+    }),
+  });
+  for (let i = 0; i < 11; i += 1) {
+    expect(() => onError?.(Object.assign(new Error("EADDRINUSE"), { code: "EADDRINUSE" }))).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
   delete process.env.SIGNALS_HOST;
 });

@@ -25,6 +25,8 @@ interface ServerDependencies {
   serverFactory?: (handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>) => SignalServerInstance;
   /** Chỉ để test khỏi phải chờ thật. */
   bindRetryDelayMs?: number;
+  /** Gọi khi bind hỏng hẳn — daemon dùng để báo Slack thay vì để bus chết câm. */
+  onBindFailure?: (message: string) => void;
 }
 
 interface SignalServer {
@@ -152,26 +154,36 @@ export function startSignalServer(port = Number(process.env.SIGNALS_PORT ?? 8787
   const interval = setInterval(beat, 60_000);
   interval.unref();
 
-  // Khi Mac Mini vừa boot, pm2 có thể chạy trước khi Tailscale kịp cấp IP → bind ném
-  // EADDRNOTAVAIL. Thử lại một lúc, hết kiên nhẫn thì rơi về loopback thay vì để process
-  // chết câm: bus chết nghĩa là mất TOÀN BỘ cảnh báo, tệ hơn nhiều so với việc Grafana
-  // tạm thời gọi không tới.
+  // Bind lỗi là chuyện async: `listen` không throw, nó bắn event. Không xử lý thì process vẫn
+  // sống, log vẫn ghi "listening", mà không có socket nào nhận webhook — cảnh báo mất im lặng,
+  // đúng kiểu sự cố port 8787 hôm 2026-08-13. Nên: thử lại đã (Tailscale có thể chưa cấp IP lúc
+  // máy vừa boot → EADDRNOTAVAIL; port bận có thể được nhả), hết kiên nhẫn thì BÁO RA NGOÀI.
   const host = process.env.SIGNALS_HOST?.trim() || LOOPBACK;
   const retryDelayMs = dependencies.bindRetryDelayMs ?? BIND_RETRY_DELAY_MS;
+  const reportBindFailure = dependencies.onBindFailure ?? (() => {});
   let bindRetries = 0;
   server.on?.("error", (error) => {
-    if (error.code !== "EADDRNOTAVAIL" || host === LOOPBACK) {
-      console.error(`[signals] Lỗi bind ${host}:${port}: ${error.message}`);
-      return;
-    }
     if (bindRetries < BIND_MAX_RETRIES) {
       bindRetries += 1;
       console.error(`[signals] Chưa bind được ${host}:${port} (${error.code}) — thử lại ${bindRetries}/${BIND_MAX_RETRIES}.`);
       setTimeout(() => server.listen(port, host), retryDelayMs).unref?.();
       return;
     }
-    console.error(`[signals] Bỏ cuộc với ${host}, rơi về ${LOOPBACK}. Grafana sẽ KHÔNG gọi tới được cho tới khi khởi động lại.`);
-    server.listen(port, LOOPBACK);
+    // EADDRNOTAVAIL = địa chỉ không tồn tại trên máy; loopback thì luôn có, nên còn cứu được
+    // phần webhook gọi từ chính máy này. Các lỗi khác (port bận, thiếu quyền) fallback vô nghĩa.
+    const canFallback = error.code === "EADDRNOTAVAIL" && host !== LOOPBACK;
+    if (canFallback) server.listen(port, LOOPBACK);
+    const message =
+      `signal bus KHÔNG bind được ${host}:${port} (${error.code}) sau ${BIND_MAX_RETRIES} lần thử. ` +
+      (canFallback
+        ? `Đã rơi về ${LOOPBACK}: webhook từ máy khác (Grafana) sẽ không tới được.`
+        : `Không nhận được webhook nào cho tới khi sửa và khởi động lại.`);
+    console.error(`[signals] ${message}`);
+    try {
+      reportBindFailure(message);
+    } catch (reportError) {
+      console.error(`[signals] Báo lỗi bind thất bại: ${reportError instanceof Error ? reportError.message : String(reportError)}`);
+    }
   });
   server.listen(port, host);
 

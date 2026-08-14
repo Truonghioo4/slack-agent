@@ -267,8 +267,14 @@ async function main() {
   if (process.env.SIGNALS_DISABLE !== "1") {
     try {
       const { startSignalServer } = await import("./lib/signals/server.ts");
-      signalServer = startSignalServer();
-      log(`signal bus listening on 127.0.0.1:${process.env.SIGNALS_PORT ?? 8787}`);
+      const { getConfig } = await import("./lib/signals/config.ts");
+      signalServer = startSignalServer(undefined, {
+        // Bind hỏng là lỗi async — không báo ra thì bus im lặng không nhận webhook nào.
+        onBindFailure: (message) => {
+          botPost(getConfig().channel, `🛑 ${message}`).catch((e) => log(`báo lỗi bind thất bại: ${e?.message || e}`));
+        },
+      });
+      log(`signal bus listening on ${process.env.SIGNALS_HOST ?? "127.0.0.1"}:${process.env.SIGNALS_PORT ?? 8787}`);
     } catch (e: any) {
       // Port bận hoặc module lỗi KHÔNG được kéo sập Socket Mode — đó mới là việc chính.
       log(`signal bus không khởi động được: ${e?.message || e}`);
