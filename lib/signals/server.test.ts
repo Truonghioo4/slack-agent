@@ -144,3 +144,67 @@ test("có signal failed thì trả 502 để Grafana còn retry", async () => {
   const res = await request("POST", "/webhook/grafana", { "x-signal-token": "correct-token" }, payload());
   expect(res).toMatchObject({ status: 502, body: { ok: false, error: "post-failed", failed: 1 } });
 });
+
+// --- bind host ------------------------------------------------------------
+// Grafana chạy ở VM106 (LAN khác), nên bus phải bind được IP Tailscale chứ không chỉ loopback.
+
+interface BindProbe {
+  calls: { port: number; host: string }[];
+  fail: (code: string) => void;
+}
+
+function startWithBindProbe(): BindProbe {
+  const calls: { port: number; host: string }[] = [];
+  let onError: ((error: NodeJS.ErrnoException) => void) | undefined;
+  startSignalServer(8788, {
+    now: () => NOW,
+    bindRetryDelayMs: 0,
+    emit: async (): Promise<Outcome> => ({ action: "emitted", tier: "notify", degraded: false }),
+    serverFactory: () => ({
+      listen: (port: number, host: string) => calls.push({ port, host }),
+      close: () => {},
+      address: () => ({ port: 8788 }),
+      on: (_event: "error", listener: (error: NodeJS.ErrnoException) => void) => {
+        onError = listener;
+      },
+    }),
+  });
+  return {
+    calls,
+    fail: (code) => onError?.(Object.assign(new Error(code), { code })),
+  };
+}
+
+test("mặc định vẫn bind loopback", () => {
+  delete process.env.SIGNALS_HOST;
+  expect(startWithBindProbe().calls).toEqual([{ port: 8788, host: "127.0.0.1" }]);
+});
+
+test("SIGNALS_HOST đổi được địa chỉ bind", () => {
+  process.env.SIGNALS_HOST = "100.105.144.109";
+  expect(startWithBindProbe().calls).toEqual([{ port: 8788, host: "100.105.144.109" }]);
+  delete process.env.SIGNALS_HOST;
+});
+
+// Mac Mini boot: pm2 có thể chạy trước khi Tailscale cấp IP.
+test("IP tailnet chưa lên thì thử lại rồi rơi về loopback, không chết câm", async () => {
+  process.env.SIGNALS_HOST = "100.105.144.109";
+  const probe = startWithBindProbe();
+  for (let i = 0; i < 11; i += 1) {
+    probe.fail("EADDRNOTAVAIL");
+    await new Promise((resolve) => setTimeout(resolve, 0)); // retry đi qua setTimeout
+  }
+  const hosts = probe.calls.map((call) => call.host);
+  expect(hosts.filter((host) => host === "100.105.144.109")).toHaveLength(11);
+  expect(hosts.at(-1)).toBe("127.0.0.1");
+  delete process.env.SIGNALS_HOST;
+});
+
+// Port bị chiếm là lỗi thật, không được âm thầm rơi về loopback rồi coi như xong.
+test("EADDRINUSE không kích hoạt fallback", () => {
+  process.env.SIGNALS_HOST = "100.105.144.109";
+  const probe = startWithBindProbe();
+  probe.fail("EADDRINUSE");
+  expect(probe.calls).toHaveLength(1);
+  delete process.env.SIGNALS_HOST;
+});

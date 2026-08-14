@@ -26,6 +26,10 @@ const env = {
   DO_NOT_TRACK: "1",
   SIGNALS_WEBHOOK_TOKEN: signalsToken(),
   SIGNALS_PORT: "8788", // 8787 da bi `bun run src/cli.ts bot:serve` chiem tren Mac Mini
+  // IP Tailscale co dinh cua sams-mac-mini-m4-home. Bind vao day de Grafana (VM106, LAN khac)
+  // va deadman tren S200 goi toi duoc, ma khong mo endpoint nao ra internet. Doi IP nay khi
+  // node bi xoa/tao lai tren tailnet.
+  SIGNALS_HOST: "100.105.144.109",
 };
 
 const job = (name, arg, cron) => ({

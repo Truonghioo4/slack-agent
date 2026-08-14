@@ -1,4 +1,6 @@
-// HTTP receiver tối giản cho webhook: chỉ bind loopback vì proxy ngoài đã lo TLS/public ingress.
+// HTTP receiver tối giản cho webhook. Mặc định bind loopback; đặt `SIGNALS_HOST` để bind thêm
+// địa chỉ khác — hiện dùng IP Tailscale của Mac Mini để Grafana (VM106, LAN khác) gọi tới được
+// mà không phải mở endpoint nào ra internet. Token vẫn là lớp chặn, tailnet không thay thế nó.
 //
 // PHẢI CHẠY BẰNG NODE, không Bun — cùng lý do với daemon.ts. Đo 2026-08-13: gửi body 2MB thì
 // Node trả 413 đúng, còn Bun trả 200 rỗng vì shim `node:http` của nó nuốt mất exception ném ra
@@ -12,12 +14,17 @@ import { touchHeartbeat } from "./heartbeat.ts";
 import { parseGrafanaWebhook } from "./sources/grafana.ts";
 
 const BODY_LIMIT = 1024 * 1024;
+const LOOPBACK = "127.0.0.1";
+const BIND_RETRY_DELAY_MS = 3_000;
+const BIND_MAX_RETRIES = 10;
 
 interface ServerDependencies {
   emit?: typeof emit;
   now?: () => number;
   /** Injection nội bộ cho test: tránh cần mở socket trong sandbox. */
   serverFactory?: (handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>) => SignalServerInstance;
+  /** Chỉ để test khỏi phải chờ thật. */
+  bindRetryDelayMs?: number;
 }
 
 interface SignalServer {
@@ -29,6 +36,7 @@ interface SignalServerInstance {
   listen(port: number, host: string): unknown;
   close(): void;
   address(): unknown;
+  on?(event: "error", listener: (error: NodeJS.ErrnoException) => void): unknown;
 }
 
 class BodyTooLargeError extends Error {}
@@ -143,7 +151,29 @@ export function startSignalServer(port = Number(process.env.SIGNALS_PORT ?? 8787
   beat();
   const interval = setInterval(beat, 60_000);
   interval.unref();
-  server.listen(port, "127.0.0.1");
+
+  // Khi Mac Mini vừa boot, pm2 có thể chạy trước khi Tailscale kịp cấp IP → bind ném
+  // EADDRNOTAVAIL. Thử lại một lúc, hết kiên nhẫn thì rơi về loopback thay vì để process
+  // chết câm: bus chết nghĩa là mất TOÀN BỘ cảnh báo, tệ hơn nhiều so với việc Grafana
+  // tạm thời gọi không tới.
+  const host = process.env.SIGNALS_HOST?.trim() || LOOPBACK;
+  const retryDelayMs = dependencies.bindRetryDelayMs ?? BIND_RETRY_DELAY_MS;
+  let bindRetries = 0;
+  server.on?.("error", (error) => {
+    if (error.code !== "EADDRNOTAVAIL" || host === LOOPBACK) {
+      console.error(`[signals] Lỗi bind ${host}:${port}: ${error.message}`);
+      return;
+    }
+    if (bindRetries < BIND_MAX_RETRIES) {
+      bindRetries += 1;
+      console.error(`[signals] Chưa bind được ${host}:${port} (${error.code}) — thử lại ${bindRetries}/${BIND_MAX_RETRIES}.`);
+      setTimeout(() => server.listen(port, host), retryDelayMs).unref?.();
+      return;
+    }
+    console.error(`[signals] Bỏ cuộc với ${host}, rơi về ${LOOPBACK}. Grafana sẽ KHÔNG gọi tới được cho tới khi khởi động lại.`);
+    server.listen(port, LOOPBACK);
+  });
+  server.listen(port, host);
 
   return {
     get port(): number {
