@@ -148,75 +148,91 @@ test("có signal failed thì trả 502 để Grafana còn retry", async () => {
 // --- bind host ------------------------------------------------------------
 // Grafana chạy ở VM106 (LAN khác), nên bus phải bind được IP Tailscale chứ không chỉ loopback.
 
-interface BindProbe {
-  calls: { port: number; host: string }[];
-  reported: string[];
-  fail: (code: string) => void;
+interface Bound {
+  host: string;
+  attempts: number;
+  fail: (code: string) => Promise<void>;
 }
 
+interface BindProbe {
+  bound: Bound[];
+  reported: string[];
+}
+
+/** Mỗi lần `startSignalServer` tạo một instance thì probe ghi lại host + listener lỗi của nó. */
 function startWithBindProbe(): BindProbe {
-  const calls: { port: number; host: string }[] = [];
+  const bound: Bound[] = [];
   const reported: string[] = [];
-  let onError: ((error: NodeJS.ErrnoException) => void) | undefined;
   startSignalServer(8788, {
     now: () => NOW,
     bindRetryDelayMs: 0,
     onBindFailure: (message) => reported.push(message),
     emit: async (): Promise<Outcome> => ({ action: "emitted", tier: "notify", degraded: false }),
-    serverFactory: () => ({
-      listen: (port: number, host: string) => calls.push({ port, host }),
-      close: () => {},
-      address: () => ({ port: 8788 }),
-      on: (_event: "error", listener: (error: NodeJS.ErrnoException) => void) => {
-        onError = listener;
-      },
-    }),
+    serverFactory: () => {
+      let onError: ((error: NodeJS.ErrnoException) => void) | undefined;
+      const entry: Bound = {
+        host: "",
+        attempts: 0,
+        fail: async (code) => {
+          onError?.(Object.assign(new Error(code), { code }));
+          await new Promise((resolve) => setTimeout(resolve, 0)); // retry đi qua setTimeout
+        },
+      };
+      bound.push(entry);
+      return {
+        listen: (_port: number, host: string) => {
+          entry.host = host;
+          entry.attempts += 1;
+        },
+        close: () => {},
+        address: () => ({ port: 8788 }),
+        on: (_event: "error", listener: (error: NodeJS.ErrnoException) => void) => {
+          onError = listener;
+        },
+      };
+    },
   });
-  return {
-    calls,
-    reported,
-    fail: (code) => onError?.(Object.assign(new Error(code), { code })),
-  };
+  return { bound, reported };
 }
 
-/** Bắn lỗi bind `times` lần, chờ retry (đi qua setTimeout) giữa mỗi lần. */
-async function failRepeatedly(probe: BindProbe, code: string, times: number): Promise<void> {
-  for (let i = 0; i < times; i += 1) {
-    probe.fail(code);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-}
-
-test("mặc định vẫn bind loopback", () => {
+test("mặc định chỉ bind loopback", () => {
   delete process.env.SIGNALS_HOST;
-  expect(startWithBindProbe().calls).toEqual([{ port: 8788, host: "127.0.0.1" }]);
+  expect(startWithBindProbe().bound.map((b) => b.host)).toEqual(["127.0.0.1"]);
 });
 
-test("SIGNALS_HOST đổi được địa chỉ bind", () => {
+// Loopback KHÔNG được mất khi thêm IP tailnet: deploy health check và dead-man switch
+// đều gọi 127.0.0.1.
+test("SIGNALS_HOST bind THÊM địa chỉ, không thay loopback", () => {
   process.env.SIGNALS_HOST = "100.105.144.109";
-  expect(startWithBindProbe().calls).toEqual([{ port: 8788, host: "100.105.144.109" }]);
+  expect(startWithBindProbe().bound.map((b) => b.host)).toEqual(["127.0.0.1", "100.105.144.109"]);
+  delete process.env.SIGNALS_HOST;
+});
+
+test("SIGNALS_HOST trùng loopback thì không tạo instance thừa", () => {
+  process.env.SIGNALS_HOST = "127.0.0.1";
+  expect(startWithBindProbe().bound).toHaveLength(1);
   delete process.env.SIGNALS_HOST;
 });
 
 // Mac Mini boot: pm2 có thể chạy trước khi Tailscale cấp IP.
-test("IP tailnet chưa lên thì thử lại rồi rơi về loopback, không chết câm", async () => {
+test("IP tailnet chưa lên thì thử lại, hết kiên nhẫn thì báo — loopback không bị đụng", async () => {
   process.env.SIGNALS_HOST = "100.105.144.109";
   const probe = startWithBindProbe();
-  await failRepeatedly(probe, "EADDRNOTAVAIL", 11);
-  const hosts = probe.calls.map((call) => call.host);
-  expect(hosts.filter((host) => host === "100.105.144.109")).toHaveLength(11);
-  expect(hosts.at(-1)).toBe("127.0.0.1");
+  const [loopback, tailnet] = probe.bound;
+  for (let i = 0; i < 11; i += 1) await tailnet.fail("EADDRNOTAVAIL");
+  expect(tailnet.attempts).toBe(11); // 1 lần đầu + 10 lần thử lại
+  expect(tailnet.host).toBe("100.105.144.109"); // không lén đổi sang loopback
+  expect(loopback.attempts).toBe(1); // instance loopback không bị kéo theo
   expect(probe.reported).toHaveLength(1);
   delete process.env.SIGNALS_HOST;
 });
 
 // Regression: `listen` báo lỗi qua event chứ không throw. Chỉ log rồi bỏ qua thì process vẫn
 // sống, log vẫn ghi "listening", mà không socket nào nhận webhook — cảnh báo mất im lặng.
-test("port bị chiếm: không fallback, nhưng phải báo ra ngoài", async () => {
+test("port bị chiếm thì phải báo ra ngoài", async () => {
   process.env.SIGNALS_HOST = "100.105.144.109";
   const probe = startWithBindProbe();
-  await failRepeatedly(probe, "EADDRINUSE", 11);
-  expect(probe.calls.every((call) => call.host === "100.105.144.109")).toBe(true);
+  for (let i = 0; i < 11; i += 1) await probe.bound[1].fail("EADDRINUSE");
   expect(probe.reported).toHaveLength(1);
   expect(probe.reported[0]).toContain("EADDRINUSE");
   delete process.env.SIGNALS_HOST;

@@ -143,7 +143,33 @@ export function startSignalServer(port = Number(process.env.SIGNALS_PORT ?? 8787
       sendJson(response, 500, { ok: false });
     }
   };
-  const server: SignalServerInstance = dependencies.serverFactory ? dependencies.serverFactory(handler) : createServer(handler);
+  const makeServer = dependencies.serverFactory ?? ((h: typeof handler) => createServer(h) as SignalServerInstance);
+  const retryDelayMs = dependencies.bindRetryDelayMs ?? BIND_RETRY_DELAY_MS;
+  const reportBindFailure = dependencies.onBindFailure ?? (() => {});
+
+  // Bind lỗi là chuyện async: `listen` không throw, nó bắn event. Không xử lý thì process vẫn
+  // sống, log vẫn ghi "listening", mà không có socket nào nhận webhook — cảnh báo mất im lặng,
+  // đúng kiểu sự cố port 8787 hôm 2026-08-13. Nên: thử lại đã (Tailscale có thể chưa cấp IP lúc
+  // máy vừa boot → EADDRNOTAVAIL; port bận có thể được nhả), hết kiên nhẫn thì BÁO RA NGOÀI.
+  function bindWithRetry(instance: SignalServerInstance, host: string): void {
+    let retries = 0;
+    instance.on?.("error", (error) => {
+      if (retries < BIND_MAX_RETRIES) {
+        retries += 1;
+        console.error(`[signals] Chưa bind được ${host}:${port} (${error.code}) — thử lại ${retries}/${BIND_MAX_RETRIES}.`);
+        setTimeout(() => instance.listen(port, host), retryDelayMs).unref?.();
+        return;
+      }
+      const message = `signal bus KHÔNG bind được ${host}:${port} (${error.code}) sau ${BIND_MAX_RETRIES} lần thử — webhook gửi tới địa chỉ này sẽ rơi hết.`;
+      console.error(`[signals] ${message}`);
+      try {
+        reportBindFailure(message);
+      } catch (reportError) {
+        console.error(`[signals] Báo lỗi bind thất bại: ${reportError instanceof Error ? reportError.message : String(reportError)}`);
+      }
+    });
+    instance.listen(port, host);
+  }
 
   const beat = () => {
     const at = now();
@@ -154,38 +180,14 @@ export function startSignalServer(port = Number(process.env.SIGNALS_PORT ?? 8787
   const interval = setInterval(beat, 60_000);
   interval.unref();
 
-  // Bind lỗi là chuyện async: `listen` không throw, nó bắn event. Không xử lý thì process vẫn
-  // sống, log vẫn ghi "listening", mà không có socket nào nhận webhook — cảnh báo mất im lặng,
-  // đúng kiểu sự cố port 8787 hôm 2026-08-13. Nên: thử lại đã (Tailscale có thể chưa cấp IP lúc
-  // máy vừa boot → EADDRNOTAVAIL; port bận có thể được nhả), hết kiên nhẫn thì BÁO RA NGOÀI.
-  const host = process.env.SIGNALS_HOST?.trim() || LOOPBACK;
-  const retryDelayMs = dependencies.bindRetryDelayMs ?? BIND_RETRY_DELAY_MS;
-  const reportBindFailure = dependencies.onBindFailure ?? (() => {});
-  let bindRetries = 0;
-  server.on?.("error", (error) => {
-    if (bindRetries < BIND_MAX_RETRIES) {
-      bindRetries += 1;
-      console.error(`[signals] Chưa bind được ${host}:${port} (${error.code}) — thử lại ${bindRetries}/${BIND_MAX_RETRIES}.`);
-      setTimeout(() => server.listen(port, host), retryDelayMs).unref?.();
-      return;
-    }
-    // EADDRNOTAVAIL = địa chỉ không tồn tại trên máy; loopback thì luôn có, nên còn cứu được
-    // phần webhook gọi từ chính máy này. Các lỗi khác (port bận, thiếu quyền) fallback vô nghĩa.
-    const canFallback = error.code === "EADDRNOTAVAIL" && host !== LOOPBACK;
-    if (canFallback) server.listen(port, LOOPBACK);
-    const message =
-      `signal bus KHÔNG bind được ${host}:${port} (${error.code}) sau ${BIND_MAX_RETRIES} lần thử. ` +
-      (canFallback
-        ? `Đã rơi về ${LOOPBACK}: webhook từ máy khác (Grafana) sẽ không tới được.`
-        : `Không nhận được webhook nào cho tới khi sửa và khởi động lại.`);
-    console.error(`[signals] ${message}`);
-    try {
-      reportBindFailure(message);
-    } catch (reportError) {
-      console.error(`[signals] Báo lỗi bind thất bại: ${reportError instanceof Error ? reportError.message : String(reportError)}`);
-    }
-  });
-  server.listen(port, host);
+  // Loopback LUÔN được bind: deploy health check, dead-man switch và script local đều gọi
+  // 127.0.0.1. `SIGNALS_HOST` là địa chỉ BỔ SUNG (IP Tailscale) cho máy khác gọi vào, chứ
+  // không thay thế loopback — một `http.Server` chỉ bind được một địa chỉ nên phải hai instance.
+  const server = makeServer(handler);
+  bindWithRetry(server, LOOPBACK);
+  const extraHost = process.env.SIGNALS_HOST?.trim();
+  const extra = extraHost && extraHost !== LOOPBACK ? makeServer(handler) : null;
+  if (extra && extraHost) bindWithRetry(extra, extraHost);
 
   return {
     get port(): number {
@@ -196,6 +198,7 @@ export function startSignalServer(port = Number(process.env.SIGNALS_PORT ?? 8787
     close(): void {
       clearInterval(interval);
       server.close();
+      extra?.close();
     },
   };
 }
