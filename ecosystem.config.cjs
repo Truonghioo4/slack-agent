@@ -25,7 +25,7 @@ const env = {
   BUN_NO_AUTO_INSTALL: "1",
   DO_NOT_TRACK: "1",
   SIGNALS_WEBHOOK_TOKEN: signalsToken(),
-  SIGNALS_PORT: "8787",
+  SIGNALS_PORT: "8788", // 8787 da bi `bun run src/cli.ts bot:serve` chiem tren Mac Mini
 };
 
 const job = (name, arg, cron) => ({
