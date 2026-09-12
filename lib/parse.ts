@@ -76,3 +76,22 @@ export function extractJson(s: string): any | null {
   }
   return null;
 }
+
+// ---- Giờ hành chính (Sam chốt 2026-09-12: T2–T6, 08:30–17:30, Asia/Ho_Chi_Minh) ----
+// pm2 set TZ=Asia/Ho_Chi_Minh nên giờ local của process đã là ICT.
+
+export const BH_START_MIN = 8 * 60 + 30;
+export const BH_END_MIN = 17 * 60 + 30;
+
+/** true nếu thời điểm ms rơi trong giờ hành chính — dùng để KHÔNG nhắn nhắc lúc 2h sáng. */
+export function inBusinessHours(ms: number): boolean {
+  const d = new Date(ms);
+  const wd = d.getDay(); // 0=CN, 6=T7
+  if (wd === 0 || wd === 6) return false;
+  const mins = d.getHours() * 60 + d.getMinutes();
+  return mins >= BH_START_MIN && mins <= BH_END_MIN;
+}
+
+/** Mốc im lặng trước khi nhắc: 24 GIỜ ĐỒNG HỒ kể từ lúc Sam giao (không phải 24 giờ làm việc).
+ *  Đến hạn mà ngoài giờ hành chính thì `inBusinessHours` giữ lại, nhịp chạy đầu giờ sau sẽ gửi. */
+export const NUDGE_AFTER_MS = 24 * 3600_000;

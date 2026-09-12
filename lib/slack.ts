@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 // Slack client cho elon follow-up bot.
 // - user_token (Sam): READS — search.messages, reactions.get, conversations.replies, chat.getPermalink, users.info
-// - bot_token (elon): MỌI WRITE — chat.postMessage (thread + #sam-daily-digest), reactions, join
+// - bot_token (elon): WRITE mặc định — chat.postMessage (thread + #sam-daily-digest), reactions, join
+// - user_token còn dùng để WRITE AS SAM (postThreadAsSam) ở 2 lối hẹp: lệnh "ok all"/bullet của Sam,
+//   và nhắc hộ sau 24h — xem README mục "Nói bằng tên Sam".
 // user_token tự refresh khi hết hạn (port từ slack-digest/pull-messages.ts).
 
 import { readFileSync, writeFileSync } from "fs";
@@ -206,24 +208,40 @@ export interface OtherReply {
   user: string;
 }
 
-/** Reply của NGƯỜI KHÁC (không phải Sam/elon) sau `afterTs` trong thread `rootTs` — dùng để phát
- *  hiện "ai đó reply message của Sam". `rootTs` ở đây là ts message Sam viết, có thể KHÔNG phải
- *  root thật của thread nếu Sam đăng giữa 1 thread khác — cùng giới hạn best-effort như
- *  samThreadReplies (conversations.replies cần đúng root; sai thì API trả rỗng, không crash). */
-export async function otherRepliesAfter(channel: string, rootTs: string, afterTs: string): Promise<OtherReply[]> {
-  const j = await call("user", "conversations.replies", { channel, ts: rootTs, limit: "50" });
-  if (!j.ok) return [];
-  return (j.messages ?? [])
-    .filter(
-      (m: any) =>
-        m.ts !== rootTs &&
-        parseFloat(m.ts) > parseFloat(afterTs) &&
-        m.user &&
-        m.user !== SAM_UID &&
-        m.user !== ELON_UID &&
-        m.text
-    )
-    .map((m: any) => ({ ts: m.ts, text: m.text as string, user: m.user as string }));
+export interface ThreadUpdate {
+  rootText: string;
+  rootUser: string;
+  others: OtherReply[]; // reply của người khác sau `afterTs`
+  samLatestTs: string | null; // reply MỚI NHẤT của Sam sau `afterTs` — tín hiệu "anh đã vào thread, chốt sổ phần trước"
+  samLatestText: string; // nội dung câu đó → thành dòng "Sam: ..." cho vòng theo dõi kế tiếp
+}
+
+/** Một lượt quét thread: text gốc + reply mới của người khác + mốc Sam vừa reply. Gộp trong 1 call
+ *  conversations.replies. `rootTs` là ts message Sam viết, có thể KHÔNG phải root thật của thread nếu
+ *  Sam đăng giữa thread người khác mở — cùng giới hạn best-effort như samThreadReplies (API trả rỗng,
+ *  không crash). */
+export async function threadUpdate(
+  channel: string,
+  rootTs: string,
+  afterTs: string
+): Promise<ThreadUpdate | null> {
+  const j = await call("user", "conversations.replies", { channel, ts: rootTs, limit: "100" });
+  if (!j.ok) return null;
+  const msgs: any[] = j.messages ?? [];
+  const root = msgs.find((m) => m.ts === rootTs);
+  const after = msgs.filter(
+    (m: any) => m.ts !== rootTs && parseFloat(m.ts) > parseFloat(afterTs) && m.text
+  );
+  const samMsgs = after.filter((m: any) => m.user === SAM_UID && !AUTO_PREFIX.test(m.text.trim()));
+  return {
+    rootText: root?.text ?? "",
+    rootUser: root?.user ?? "",
+    others: after
+      .filter((m: any) => m.user && m.user !== SAM_UID && m.user !== ELON_UID)
+      .map((m: any) => ({ ts: m.ts, text: m.text as string, user: m.user as string })),
+    samLatestTs: samMsgs.length ? (samMsgs[samMsgs.length - 1].ts as string) : null,
+    samLatestText: samMsgs.length ? (samMsgs[samMsgs.length - 1].text as string) : "",
+  };
 }
 
 /** Post reply trong thread AS ELON (xoxb). Tin dài tự tách thành nhiều message.
@@ -244,6 +262,37 @@ export async function postThread(channel: string, ts: string, text: string): Pro
       first = { ok: !!j.ok, error: j.error };
       if (!j.ok) return first; // mẩu đầu fail → caller lo fallback, đừng spam tiếp
     } else if (!j.ok) console.error(`postThread phần ${i + 1}/${parts.length}: ${j.error}`);
+  }
+  return first;
+}
+
+/** Reply trong thread AS SAM (xoxp) — elon nói bằng chính tài khoản anh. Chỉ dùng cho:
+ *  (a) lệnh do CHÍNH Sam phát ra trong #sam-daily-digest ("ok all" / bullet theo số),
+ *  (b) nhắc hộ sau 24h im lặng.
+ *  Lợi kèm: xoxp không dính `not_in_channel` ở private channel Sam đã là member. */
+export async function postThreadAsSam(
+  channel: string,
+  ts: string,
+  text: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (DRY) {
+    console.log(`[DRY] postThreadAsSam → ${channel}/${ts}: ${text}`);
+    return { ok: true };
+  }
+  const parts = splitForSlack(text);
+  if (!parts.length) return { ok: true };
+  let first: { ok: boolean; error?: string } = { ok: true };
+  for (const [i, part] of parts.entries()) {
+    const j = await call(
+      "user",
+      "chat.postMessage",
+      { channel, thread_ts: ts, text: part, as_user: "true", unfurl_links: "false" } as any,
+      { post: true }
+    );
+    if (i === 0) {
+      first = { ok: !!j.ok, error: j.error };
+      if (!j.ok) return first;
+    } else if (!j.ok) console.error(`postThreadAsSam phần ${i + 1}/${parts.length}: ${j.error}`);
   }
   return first;
 }
@@ -321,16 +370,65 @@ export async function userName(id: string): Promise<string> {
   return name;
 }
 
+// ELON_DRY=1 → mọi lượt GỬI chỉ in ra stdout. Có để test luồng "nói bằng tên Sam" mà không
+// nhắn nhầm vào thread của người thật; không ảnh hưởng đường đọc.
+const DRY = process.env.ELON_DRY === "1";
+
 // ---- Writes: AS ELON (bot_token/xoxb). Cố ý KHÁC default xoxp của CLAUDE.md —
 // elon là danh tính riêng, không giả danh Sam. ----
 
 /** Báo Sam: post vào #sam-daily-digest (KHÔNG DM nữa), luôn mention @Sam để anh nhận notify. */
-export async function postToSam(text: string): Promise<void> {
+export async function postToSam(text: string): Promise<string> {
   const body = text.includes(`<@${SAM_UID}>`) ? text : `<@${SAM_UID}> ${text}`;
+  if (DRY) {
+    console.log(`\n--- [DRY] postToSam ---\n${body}\n-----------------------\n`);
+    return "dry.0";
+  }
+  let firstTs = "";
   for (const part of splitForSlack(body)) {
     const j = await call("bot", "chat.postMessage", { channel: SAM_CHANNEL, text: part, unfurl_links: "false" } as any, {
       post: true,
     });
     if (!j.ok) throw new Error(`chat.postMessage failed: ${j.error}`);
+    if (!firstTs) firstTs = j.ts as string;
   }
+  return firstTs;
+}
+
+/** Có ai (không phải Sam/elon) nhắn trong `channel` sau `afterTs` không — dùng cho DM, nơi người ta
+ *  trả lời bằng message mới chứ không phải reply trong thread. */
+export async function anyOtherMessageAfter(channel: string, afterTs: string): Promise<boolean> {
+  const j = await call("user", "conversations.history", { channel, oldest: afterTs, limit: "20" });
+  if (!j.ok) return false;
+  return (j.messages ?? []).some(
+    (m: any) => m.user && m.user !== SAM_UID && m.user !== ELON_UID && m.text && parseFloat(m.ts) > parseFloat(afterTs)
+  );
+}
+
+/** Lệnh Sam gõ trong #sam-daily-digest sau `afterTs`: cả tin top-level lẫn reply dưới digest
+ *  (`digestTs`) — anh trả lời kiểu nào cũng bắt được. Chỉ lấy tin của CHÍNH Sam. */
+export async function samCommands(afterTs: string, digestTs?: string | null): Promise<ThreadReply[]> {
+  const out: ThreadReply[] = [];
+  const take = (msgs: any[]) => {
+    for (const m of msgs) {
+      if (m.user !== SAM_UID || !m.text) continue;
+      if (parseFloat(m.ts) <= parseFloat(afterTs || "0")) continue;
+      if (AUTO_PREFIX.test(m.text.trim())) continue;
+      out.push({ ts: m.ts, text: m.text as string });
+    }
+  };
+  const h = await call("user", "conversations.history", {
+    channel: SAM_CHANNEL,
+    oldest: afterTs || "0",
+    limit: "50",
+  });
+  if (h.ok) take(h.messages ?? []);
+  if (digestTs) {
+    const r = await call("user", "conversations.replies", { channel: SAM_CHANNEL, ts: digestTs, limit: "50" });
+    if (r.ok) take((r.messages ?? []).filter((m: any) => m.ts !== digestTs));
+  }
+  const seen = new Set<string>();
+  return out
+    .filter((m) => (seen.has(m.ts) ? false : (seen.add(m.ts), true)))
+    .sort((a, b) => parseFloat(a.ts) - parseFloat(b.ts));
 }

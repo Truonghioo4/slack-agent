@@ -1,27 +1,31 @@
 import { test, expect } from "bun:test";
-import { pruneRoots, isChannelWide, ROOT_TTL_MS, type WatchedRoot } from "./mentionsStore.ts";
+import { pruneThreads, isChannelWide, ROOT_TTL_MS, type WatchedThread } from "./mentionsStore.ts";
 
-test("isChannelWide: có <!channel> → true", () => {
-  expect(isChannelWide("xin chào <!channel> mọi người check giúp")).toBe(true);
+const NOW = 1_760_000_000_000;
+const thread = (lastActivityMs: number): WatchedThread => ({
+  channel: "C1",
+  channelName: "x",
+  rootTs: "1.1",
+  rootText: "hỏi gì đó",
+  kind: "reply",
+  lastCheckedTs: "1.1",
+  lastActivityMs,
 });
 
-test("isChannelWide: mention thường → false", () => {
-  expect(isChannelWide("<@US59J9CRM> anh check giúp cái này")).toBe(false);
+test("pruneThreads: giữ thread còn hoạt động trong 24h, bỏ thread im lâu", () => {
+  const live = thread(NOW - 3600_000);
+  const stale = thread(NOW - ROOT_TTL_MS - 1000);
+  expect(pruneThreads([live, stale], NOW)).toEqual([live]);
 });
 
-test("pruneRoots: giữ root mới, bỏ root quá 24h", () => {
-  const now = 1_700_000_000_000;
-  const fresh: WatchedRoot = { channel: "C1", ts: String((now - 1000) / 1000), lastCheckedTs: "0" };
-  const old: WatchedRoot = {
-    channel: "C1",
-    ts: String((now - ROOT_TTL_MS - 60_000) / 1000),
-    lastCheckedTs: "0",
-  };
-  expect(pruneRoots([fresh, old], now)).toEqual([fresh]);
+test("pruneThreads: Sam reply mới → lastActivity nhảy lên, thread sống tiếp", () => {
+  const old = thread(NOW - ROOT_TTL_MS - 1000);
+  const refreshed = { ...old, lastActivityMs: NOW };
+  expect(pruneThreads([refreshed], NOW)).toHaveLength(1);
 });
 
-test("pruneRoots: đúng biên 24h vẫn giữ", () => {
-  const now = 1_700_000_000_000;
-  const edge: WatchedRoot = { channel: "C1", ts: String((now - ROOT_TTL_MS) / 1000), lastCheckedTs: "0" };
-  expect(pruneRoots([edge], now)).toEqual([edge]);
+test("isChannelWide", () => {
+  expect(isChannelWide("<!channel> họp 3h")).toBe(true);
+  expect(isChannelWide("<@US59J9CRM> anh ơi")).toBe(false);
+  expect(isChannelWide("<!here> ping")).toBe(false);
 });

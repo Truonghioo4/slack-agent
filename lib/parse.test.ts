@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { deadlineToMs, deadlineLabel, plus2WorkingDays, thresholds, extractJson } from "./parse.ts";
+import { deadlineToMs, deadlineLabel, plus2WorkingDays, thresholds, extractJson, inBusinessHours } from "./parse.ts";
 
 test("deadlineToMs: có giờ", () => {
   const ms = deadlineToMs("2026-07-30 09:30")!;
@@ -62,4 +62,14 @@ test("extractJson: bỏ rào ```json và text thừa", () => {
 
 test("extractJson: không có JSON → null", () => {
   expect(extractJson("không có gì")).toBeNull();
+});
+
+test("inBusinessHours: T2–T6 08:30–17:30, ngoài khung thì false", () => {
+  const at = (y: number, m: number, d: number, h: number, mi: number) => new Date(y, m - 1, d, h, mi).getTime();
+  expect(inBusinessHours(at(2026, 9, 14, 9, 0))).toBe(true); // T2 09:00
+  expect(inBusinessHours(at(2026, 9, 14, 8, 29))).toBe(false); // T2 08:29 — sớm quá
+  expect(inBusinessHours(at(2026, 9, 14, 17, 31))).toBe(false); // T2 17:31 — muộn quá
+  expect(inBusinessHours(at(2026, 9, 18, 17, 30))).toBe(true); // T6 17:30 — mốc cuối vẫn tính
+  expect(inBusinessHours(at(2026, 9, 19, 10, 0))).toBe(false); // T7
+  expect(inBusinessHours(at(2026, 9, 20, 10, 0))).toBe(false); // CN
 });

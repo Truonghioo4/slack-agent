@@ -1,0 +1,92 @@
+// Helper THUẦN cho luồng mention/reply @Sam (không I/O, không LLM → test bằng `bun test`):
+//   - render digest gom theo thread + ĐÁNH SỐ (số là thứ Sam dùng để trả lời "1. ok")
+//   - đọc lệnh Sam trả lời trong #sam-daily-digest (ok all / bullet theo số / đã đọc hết)
+//   - chọn câu ack khi "ok all" (deterministic theo seed → test được, vẫn đa dạng giữa các thread)
+
+export interface RenderReply {
+  who: string;
+  text: string;
+}
+
+export interface RenderGroup {
+  n: number;
+  samLine: string | null; // tóm tắt câu Sam đã viết; null = mention lẻ (không nằm trong thread của Sam)
+  channelName: string;
+  replies: RenderReply[];
+  permalink: string;
+}
+
+/** 1 dòng, cắt bớt cho gọn — giữ nguyên cú pháp <@U..>/<!channel> để Slack tự render. */
+export function shortText(text: string, max = 200): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? oneLine.slice(0, max) + "…" : oneLine;
+}
+
+export const DIGEST_FOOTER =
+  '_Trả lời: `ok all` · theo số `1. ok` / `2. done` / `3. <nội dung>` · hoặc `đọc hết rồi` để chốt sổ._';
+
+/** Format Sam chốt 2026-09-12: mỗi item = 1 số; 1 người trả lời → 1 dòng, nhiều người → gạch đầu dòng. */
+export function renderDigest(groups: RenderGroup[]): string {
+  const blocks = groups.map((g) => {
+    const head = g.samLine
+      ? `*${g.n}.* Sam: ${g.samLine}`
+      : `*${g.n}.* _#${g.channelName}_ — mention anh`;
+    const body =
+      g.replies.length === 1
+        ? [`     ${g.replies[0].who}: ${g.replies[0].text}`]
+        : g.replies.map((r) => `     • ${r.who}: ${r.text}`);
+    return [head, ...body, `     <${g.permalink}|🔗 xem>`].join("\n");
+  });
+  return `👋 *Mention/reply mới* (${groups.length})\n\n${blocks.join("\n\n")}\n\n${DIGEST_FOOTER}`;
+}
+
+// ---- Lệnh Sam trả lời trong #sam-daily-digest ----
+
+export const ACK_PHRASES = ["ok", "ok e", "ok ae", "ok nhé", "👍", "🫰", "🤝", "💪", "👏"];
+
+/** Chọn câu ack theo seed (channel:ts) — cùng thread luôn ra cùng câu, khác thread thì khác nhau. */
+export function ackPhrase(seed: string): string {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  return ACK_PHRASES[h % ACK_PHRASES.length];
+}
+
+export interface SamCommandItem {
+  n: number;
+  text: string;
+}
+
+export interface SamCommand {
+  kind: "ok_all" | "read_all" | "per_item" | "unknown";
+  items?: SamCommandItem[];
+}
+
+// \b không dùng được ở đây: "cả" kết thúc bằng ký tự có dấu, không phải \w ASCII → \b không khớp.
+const OK_ALL = /^ok[\s,]*(all|hết|het|tất cả|tat ca)(?!\p{L})/iu;
+const READ_ALL =
+  /^(ok|oke|okie|oki|👍|đọc hết|doc het|đã đọc|da doc|nắm rồi|nam roi|biết rồi|biet roi|xong|no|skip|bỏ qua|bo qua)([\s.!]*(rồi|roi|hết|het|nhé|nhe))*[\s.!]*$/i;
+const BULLET = /^\s*(?:(\d{1,2})\s*[.):]|[-•*])\s*(.+?)\s*$/;
+
+/** Đọc lệnh của Sam. Trả "unknown" khi không chắc → caller hỏi Haiku (không đoán bừa: đoán sai
+ *  nghĩa là nhắn nhầm vào thread người khác bằng chính tên Sam). */
+export function parseSamCommand(text: string, maxN: number): SamCommand {
+  const raw = text.trim();
+  if (!raw) return { kind: "unknown" };
+  if (OK_ALL.test(raw)) return { kind: "ok_all" };
+
+  const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+  const bullets = lines.map((l) => l.match(BULLET)).filter(Boolean) as RegExpMatchArray[];
+  if (bullets.length && bullets.length === lines.length) {
+    const items: SamCommandItem[] = [];
+    let auto = 0;
+    for (const b of bullets) {
+      const n = b[1] ? Number(b[1]) : ++auto;
+      if (b[1]) auto = n;
+      if (n >= 1 && n <= maxN && b[2]) items.push({ n, text: b[2] });
+    }
+    if (items.length) return { kind: "per_item", items };
+  }
+
+  if (lines.length === 1 && READ_ALL.test(raw)) return { kind: "read_all" };
+  return { kind: "unknown" };
+}

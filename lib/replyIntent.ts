@@ -1,0 +1,148 @@
+// Tầng Haiku cho luồng mention/reply @Sam + nhắc 24h. Mọi lượt chạy đều `noTools`
+// (cùng ranh giới bảo mật như lib/route.ts: input có thể do người khác viết → không cho chạm file).
+
+import { runClaude } from "./llm.ts";
+import { extractJson } from "./parse.ts";
+import { shortText, type SamCommand } from "./mentionsFormat.ts";
+
+const T = 90_000;
+
+async function ask(prompt: string): Promise<any | null> {
+  const r = await runClaude(prompt, "haiku", { noTools: true, timeoutMs: T });
+  if (r.exitCode !== 0 || !r.stdout) return null;
+  return extractJson(r.stdout);
+}
+
+/** Tóm tắt câu Sam đã viết cho từng thread → dòng "Sam: <tóm tắt>" trong digest.
+ *  Gộp cả batch vào 1 lượt Haiku (1 call/nhịp, không phải 1 call/thread). */
+export async function summarizeSamLines(
+  items: { n: number; text: string }[]
+): Promise<Record<number, string>> {
+  const fallback = Object.fromEntries(items.map((i) => [i.n, shortText(i.text, 90)]));
+  if (!items.length) return fallback;
+  const j = await ask(
+    `Tóm tắt NGẮN từng tin nhắn Sam (CEO) đã viết trong Slack, để anh nhớ ra mình đã hỏi gì.
+Mỗi tóm tắt: tiếng Việt có dấu, TỐI ĐA 12 từ, giữ đúng ý hỏi/giao việc, KHÔNG thêm thông tin.
+Giữ nguyên mã <@U...> nếu có. Không đoán, không trả lời câu hỏi.
+
+${items.map((i) => `[${i.n}] ${i.text}`).join("\n")}
+
+Trả về DUY NHẤT JSON: {"1":"...","2":"..."} (key = số trong ngoặc vuông).`
+  );
+  if (!j) return fallback;
+  const out: Record<number, string> = { ...fallback };
+  for (const i of items) {
+    const v = j[String(i.n)] ?? j[i.n];
+    if (typeof v === "string" && v.trim()) out[i.n] = shortText(v.trim(), 120);
+  }
+  return out;
+}
+
+/** Phân xử lệnh Sam gõ trong #sam-daily-digest khi regex không chắc.
+ *  Hỏng/không rõ → "read_all" (chốt sổ, KHÔNG nhắn gì ra ngoài) — sai kiểu này chỉ mất 1 lần báo,
+ *  còn đoán bừa sang per_item là nhắn nhầm vào thread người khác bằng chính tên Sam. */
+export async function classifyCommand(text: string, maxN: number): Promise<SamCommand> {
+  const j = await ask(
+    `Sam (CEO) vừa trả lời trong channel tổng hợp, nơi trợ lý vừa liệt kê ${maxN} việc ĐÁNH SỐ 1..${maxN}.
+Xác định anh muốn gì:
+- "ok_all": đồng ý/ừ cho TẤT CẢ, muốn trợ lý ừ hộ vào mọi thread.
+- "per_item": nói riêng cho từng số (vd "số 2 nhắc Tùng giúp anh").
+- "read_all": chỉ báo đã đọc/đã nắm, KHÔNG cần nhắn gì ra ngoài.
+
+Tin nhắn của Sam:
+"""${text}"""
+
+Trả về DUY NHẤT JSON:
+{"kind":"ok_all|per_item|read_all","items":[{"n":1,"text":"nội dung sẽ nhắn vào thread số 1"}]}
+- items CHỈ có khi kind="per_item"; n phải trong 1..${maxN}; text là câu sẽ nhắn (giữ nguyên lời Sam, không bịa).
+- Không chắc → {"kind":"read_all"}.`
+  );
+  const kind = j?.kind;
+  if (kind === "ok_all") return { kind: "ok_all" };
+  if (kind === "per_item" && Array.isArray(j.items)) {
+    const items = j.items
+      .filter((x: any) => Number.isInteger(x?.n) && x.n >= 1 && x.n <= maxN && typeof x.text === "string" && x.text.trim())
+      .map((x: any) => ({ n: x.n, text: String(x.text).trim() }));
+    if (items.length) return { kind: "per_item", items };
+  }
+  return { kind: "read_all" };
+}
+
+export interface AssignmentDetect {
+  assign: boolean;
+  content: string;
+  assignees: string[];
+  deadline: string | null;
+}
+
+/** Sam vừa viết một loạt message — cái nào là GIAO VIỆC CÓ HẠN cho người khác?
+ *  Chấm theo LÔ (20 message/lượt Haiku): Sam viết ~80 tin/2 ngày, hỏi từng tin là vừa chậm vừa tốn. */
+export async function detectAssignments(
+  items: { n: number; text: string }[],
+  today: string
+): Promise<Record<number, AssignmentDetect>> {
+  const out: Record<number, AssignmentDetect> = {};
+  for (let i = 0; i < items.length; i += 20) {
+    const chunk = items.slice(i, i + 20);
+    const j = await ask(
+      `Hôm nay: ${today}. Dưới đây là các tin nhắn Slack do Sam (CEO Avada) viết. Với TỪNG tin, xác định
+đó có phải anh GIAO VIỆC cho một người CỤ THỂ hay không.
+
+Tính là giao việc khi có CẢ HAI:
+(a) yêu cầu làm một việc cụ thể (làm, gửi, check, fix, handle, chuẩn bị, chốt, liên hệ…);
+(b) có người nhận rõ ràng — được mention <@U...>, gọi đúng tên, hoặc tin nhắn ở DM 1-1.
+Thời hạn KHÔNG bắt buộc: có thì ghi vào "deadline", không có thì để null.
+
+KHÔNG tính: hỏi thăm/bàn luận/chia sẻ link, thông báo chung, cảm ơn, tự nhắc mình,
+việc giao cho trợ lý <@U0B7DNBLD8R> (elon), hoặc câu chỉ trả lời/đồng ý ("ok", "đúng rồi").
+
+${chunk.map((c) => `[${c.n}] ${c.text}`).join("\n")}
+
+Trả về DUY NHẤT JSON, key = số trong ngoặc vuông, CHỈ chứa tin là giao việc:
+{"3":{"content":"tóm tắt việc ≤15 từ","assignees":["tên hoặc <@U...>"],"deadline":"YYYY-MM-DD HH:MM hoặc null"}}
+Không tin nào là giao việc → {}.`
+    );
+    if (!j) continue;
+    for (const c of chunk) {
+      const v = j[String(c.n)] ?? j[c.n];
+      if (!v || typeof v.content !== "string" || !v.content.trim()) continue;
+      out[c.n] = {
+        assign: true,
+        content: shortText(v.content.trim(), 120),
+        assignees: Array.isArray(v.assignees) ? v.assignees.filter((x: any) => typeof x === "string").slice(0, 5) : [],
+        deadline: typeof v.deadline === "string" && v.deadline ? v.deadline : null,
+      };
+    }
+  }
+  return out;
+}
+
+const NUDGE_FALLBACK = (content: string) => `Việc "${content}" tới đâu rồi em?`;
+
+/** Soạn câu nhắc THEO GIỌNG SAM — câu này sẽ được gửi bằng chính tài khoản Sam (xoxp). */
+export async function draftNudge(content: string, who: string, deadline: string | null): Promise<string> {
+  const r = await runClaude(
+    `Viết MỘT câu nhắc việc bằng tiếng Việt, đóng vai Sam (CEO Avada) nhắn cho nhân viên trong Slack.
+
+Việc: ${content}
+Tên người nhận: ${who || "(không rõ — đừng gọi tên)"}
+Hạn: ${deadline ?? "không có"}
+Bối cảnh: anh giao hôm qua, tới giờ chưa thấy hồi âm.
+
+Giọng Sam: ngắn, thẳng, đời thường, xưng "anh", gọi người kia là "em". KHÔNG emoji, KHÔNG khách sáo,
+KHÔNG trách móc, KHÔNG giải thích. Chỉ hỏi tiến độ. Tối đa 15 từ.
+Nếu biết tên thì mở đầu bằng "<Tên> ơi,".
+
+Mẫu đúng giọng:
+- "Vũ ơi, vụ báo lại khách tới đâu rồi em?"
+- "Hạnh ơi, phần KB sync lên brain xong chưa em?"
+- "Vụ gửi báo giá sao rồi em?"
+
+Trả về DUY NHẤT câu đó, không ngoặc kép, không thêm gì khác.`,
+    "haiku",
+    { noTools: true, timeoutMs: T }
+  );
+  const line = r.stdout.split("\n").map((s) => s.trim()).filter(Boolean).pop();
+  if (r.exitCode !== 0 || !line || line.length > 200) return NUDGE_FALLBACK(content);
+  return line.replace(/^["']|["']$/g, "");
+}

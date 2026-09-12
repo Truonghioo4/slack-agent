@@ -60,6 +60,12 @@ module.exports = {
     },
     job("elon-heartbeat", "heartbeat", "*/30 * * * *"),
     job("elon-mentions", "mentions", "*/30 * * * *"),
+    // inbox: bắt lệnh Sam trả lời dưới digest ("ok all" / "1. ok") → nhắn vào thread AS SAM.
+    // 5' vì đây là lệnh trực tiếp của Sam, để 30' thì anh gõ xong phải chờ quá lâu.
+    job("elon-inbox", "inbox", "*/5 * * * *"),
+    // nudge: chỉ chạy giờ hành chính T2-T6 (Sam chốt 08:30-17:30) — code còn gác inBusinessHours()
+    // lần nữa để nhịp 08:00 và 17:30-18:00 không lọt.
+    job("elon-nudge", "nudge", "*/30 8-17 * * 1-5"),
     job("elon-digest", "digest", "45 8 * * *"),
     job("elon-checklist", "checklist", "0 18 * * *"),
   ],
