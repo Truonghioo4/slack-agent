@@ -146,6 +146,17 @@ async function scan(s: Store, dry = false): Promise<void> {
       continue;
     }
 
+    // ---- #sam-daily-digest: KHÔNG track ----
+    // Đây là kênh elon BÁO CÁO cho Sam, nên track ở đây là tự nhìn thấy mình: Sam gõ luật/hướng dẫn
+    // kèm @elon → đẻ task không hạn → digest 08:45 + checklist 18:00 lôi ra lại mỗi ngày, không bao
+    // giờ đóng (Sam báo loop 2026-09-12). Lane ACTION_NOW/QUESTION ở trên vẫn chạy vì chỉ chạy 1 lần.
+    if (m.channelId === SAM_CHANNEL) {
+      log(`  bỏ track (#sam-daily-digest, chống loop): ${route.content.slice(0, 50)}`);
+      if (!dry)
+        s.tasks[id] = baseRecord(id, m.channelId, m.ts, createdMs, "IGNORE", permalink, "no-track-in-sam-channel");
+      continue;
+    }
+
     // ---- FOLLOW_UP / REMIND_ME: track + nhắc ----
     const rec = await buildFollowup(id, m, createdMs, route, permalink);
     if (dry) {

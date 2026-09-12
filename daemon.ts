@@ -25,6 +25,7 @@ import {
   userName,
   SAM_UID,
   SAM_DM,
+  SAM_CHANNEL,
   type SearchMatch,
 } from "./lib/slack.ts";
 
@@ -133,7 +134,15 @@ async function handleMention(event: any) {
     return;
   }
 
-  // FOLLOW_UP / REMIND_ME
+  // FOLLOW_UP / REMIND_ME — trừ #sam-daily-digest: kênh elon báo cáo cho Sam, track ở đây là tự
+  // nhìn thấy mình (Sam dặn luật kèm @elon → task không hạn → digest/checklist lôi ra mỗi ngày).
+  if (channel === SAM_CHANNEL) {
+    appendInbox(baseRecord(id, channel, ts, createdMs, "IGNORE", permalink, "no-track-in-sam-channel"));
+    await botUnreact(channel, ts, "eyes");
+    await botReact(channel, ts, "see_no_evil");
+    log(`  bỏ track FOLLOW_UP trong #sam-daily-digest (chống loop)`);
+    return;
+  }
   const m: SearchMatch = { channelId: channel, channelName: channel, ts, user: SAM_UID, text, permalink };
   const rec = await buildFollowup(id, m, createdMs, route, permalink, threadTs);
   appendInbox(rec);

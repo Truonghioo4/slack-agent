@@ -26,6 +26,11 @@ Mọi tin elon chủ động báo Sam (`postToSam`) đi vào **`#sam-daily-diges
 - **Luôn mention `@Sam`** ở đầu tin để Sam nhận notify (tin nào đã có sẵn `<@US59J9CRM>` trong nội dung thì không thêm lần nữa).
 - DM `D0B891RD22U` **vẫn giữ** cho chiều ngược lại: Sam nhắn DM cho elon → trợ lý hội thoại Opus trả lời ngay trong DM đó.
 - Đổi channel: sửa `SAM_CHANNEL` trong `lib/slack.ts` và invite @elon vào channel mới.
+- ⚠️ **Mention @elon TRONG channel này KHÔNG đẻ task track** (`no-track-in-sam-channel`, chặn ở cả
+  `runner.ts scan()` lẫn `daemon.ts`). Lý do (Sam báo loop 2026-09-12): đây là kênh elon báo cáo,
+  Sam hay gõ luật/hướng dẫn kèm @elon → Haiku xếp FOLLOW_UP → task không deadline → digest 08:45 và
+  checklist 18:00 lôi ra lại mỗi ngày, không bao giờ đóng. ACTION_NOW/QUESTION vẫn chạy bình thường
+  vì chỉ chạy 1 lần. Giao việc cần theo dõi thì mention @elon ở channel/DM gốc.
 
 ## 5 luồng (Haiku phân loại)
 
