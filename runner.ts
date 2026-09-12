@@ -1,25 +1,41 @@
 #!/usr/bin/env bun
 // elon follow-up bot (Stage 1 — poll ≤30', mọi giao tiếp elon→Sam qua DM).
 //   heartbeat  : scan mention @elon MỚI → Haiku phân luồng → xử lý; nhắc mốc 80/100/120%; giải quyết deadline
-//   digest     : 08:45 — digest follow-up đang mở
+//   digest     : 08:45 — digest follow-up đang mở + flush channel-wide (<!channel>) gom trong ngày
 //   checklist  : 18:00 — checklist ngắn + link
+//   mentions   : mỗi 30' — mention @Sam / reply message của Sam do người khác viết → báo ngay;
+//                riêng broadcast <!channel> thì gom vào digest 08:45 (1 lần/ngày)
 //   scan       : dry-run (chỉ phân luồng + in, KHÔNG execute/ack/save)
 //
 // 5 luồng: FOLLOW_UP / REMIND_ME (track+nhắc) · ACTION_NOW / QUESTION (execute 1 lần) · IGNORE.
 
 import {
   searchElonMentions,
+  searchSamMentions,
+  searchSamOwnMessages,
+  otherRepliesAfter,
   samReacted,
   samThreadReplies,
   isDoneReply,
   getPermalink,
+  userName,
   postToSam,
   SAM_UID,
+  ELON_UID,
+  SAM_CHANNEL,
 } from "./lib/slack.ts";
 import { routeMention, parseDeadlineReply, executeMention, EXEC_TIMEOUT_MIN } from "./lib/route.ts";
 import { thresholds, deadlineToMs, deadlineLabel } from "./lib/parse.ts";
 import { load, save, openTasks, drainInbox, CLOSE_MARKER, type Task, type Store } from "./lib/store.ts";
 import { baseRecord, buildFollowup } from "./lib/task.ts";
+import {
+  load as loadMentions,
+  save as saveMentions,
+  pruneRoots,
+  isChannelWide,
+  type ChannelWideItem,
+  type WatchedRoot,
+} from "./lib/mentionsStore.ts";
 
 const NOW = Date.now();
 const SIX_H = 6 * 3600_000;
@@ -49,6 +65,12 @@ function deepLink(t: Task): string {
   return t.permalink && t.permalink.startsWith("http")
     ? t.permalink
     : `https://avadaio.slack.com/archives/${t.channel}/p${t.ts.replace(".", "")}`;
+}
+
+/** 1 dòng, cắt bớt cho gọn trong digest — giữ nguyên cú pháp <@U..>/<!channel> để Slack tự render. */
+function shortText(text: string, max = 200): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? oneLine.slice(0, max) + "…" : oneLine;
 }
 
 // ==================== SCAN + PHÂN LUỒNG ====================
@@ -244,12 +266,121 @@ async function sendReminder(t: Task, stage: string) {
   log(`→ reminder P${stage}: ${t.content.slice(0, 50)}`);
 }
 
+// ==================== MENTIONS/REPLIES WATCH (mỗi 30') ====================
+// "fu tất cả message mention anh, hoặc reply lại message của a" (Sam yêu cầu 2026-09-12).
+// Khác heartbeat (mention @elon do chính Sam viết, có deadline, track task) — đây là mention/reply
+// @Sam do NGƯỜI KHÁC viết, chỉ cần báo, không track/nhắc mốc. Broadcast <!channel> lẫn trong đó thì
+// gom vào digest 08:45 (1 lần/ngày) thay vì báo ngay mỗi nhịp, tránh spam #sam-daily-digest.
+const MENTIONS_LOOKBACK_DAYS = 2; // giới hạn search.messages — bound cost, root theo dõi tự prune riêng ở 24h
+
+async function mentionsScan() {
+  const s = loadMentions();
+  const firstRun = !s.seeded;
+  const immediate: string[] = [];
+  const bufferNew: ChannelWideItem[] = [];
+
+  // 1. Mention @Sam do người khác viết — bỏ elon, bỏ #sam-daily-digest (elon tự mention Sam ở đó
+  //    trong mọi tin báo — không lọc sẽ tạo vòng lặp tự-thấy-mình), bỏ chính Sam tự nhắc mình.
+  const mentionMatches = await searchSamMentions(MENTIONS_LOOKBACK_DAYS);
+  let maxMentionTs = s.lastMentionTs;
+  for (const m of mentionMatches) {
+    if (parseFloat(m.ts) > parseFloat(maxMentionTs)) maxMentionTs = m.ts;
+    if (parseFloat(m.ts) <= parseFloat(s.lastMentionTs)) continue;
+    if (m.user === SAM_UID || m.user === ELON_UID || m.channelId === SAM_CHANNEL) continue;
+    if (firstRun) continue; // seed: chỉ chốt mốc, không báo lịch sử
+    const who = await userName(m.user);
+    const permalink = m.permalink || (await getPermalink(m.channelId, m.ts));
+    if (isChannelWide(m.text)) {
+      bufferNew.push({
+        channel: m.channelId,
+        channelName: m.channelName,
+        ts: m.ts,
+        user: m.user,
+        userName: who,
+        text: m.text,
+        permalink,
+        kind: "mention",
+      });
+    } else {
+      immediate.push(`• _mention_ ${shortText(m.text)} — ${who} — #${m.channelName} — <${permalink}|🔗 xem>`);
+    }
+  }
+
+  // 2. Root mới cần theo dõi: message Sam vừa viết (để bắt reply không @-mention Sam).
+  const ownMatches = await searchSamOwnMessages(MENTIONS_LOOKBACK_DAYS);
+  let maxOwnTs = s.lastOwnMsgTs;
+  const roots: WatchedRoot[] = [...s.watchedRoots];
+  for (const m of ownMatches) {
+    if (parseFloat(m.ts) > parseFloat(maxOwnTs)) maxOwnTs = m.ts;
+    if (parseFloat(m.ts) <= parseFloat(s.lastOwnMsgTs)) continue;
+    if (m.channelId === SAM_CHANNEL) continue; // Sam nói chuyện với elon ở đây, không cần theo dõi reply
+    roots.push({ channel: m.channelId, ts: m.ts, lastCheckedTs: m.ts });
+  }
+
+  // 3. Reply mới trên các root đang theo dõi (kể cả root từ lượt chạy trước, trong hạn 24h).
+  const liveRoots: WatchedRoot[] = [];
+  for (const r of pruneRoots(roots, NOW)) {
+    const replies = firstRun ? [] : await otherRepliesAfter(r.channel, r.ts, r.lastCheckedTs);
+    let lastChecked = r.lastCheckedTs;
+    for (const rep of replies) {
+      if (parseFloat(rep.ts) > parseFloat(lastChecked)) lastChecked = rep.ts;
+      const who = await userName(rep.user);
+      const permalink = await getPermalink(r.channel, rep.ts);
+      if (isChannelWide(rep.text)) {
+        bufferNew.push({
+          channel: r.channel,
+          channelName: r.channel,
+          ts: rep.ts,
+          user: rep.user,
+          userName: who,
+          text: rep.text,
+          permalink,
+          kind: "reply",
+        });
+      } else {
+        immediate.push(`• _reply_ ${shortText(rep.text)} — ${who} — <${permalink}|🔗 xem>`);
+      }
+    }
+    liveRoots.push({ ...r, lastCheckedTs: lastChecked });
+  }
+
+  if (immediate.length) {
+    await postToSam(`👋 *Mention/reply mới* (${immediate.length})\n` + immediate.join("\n"));
+  }
+
+  s.seeded = true;
+  s.lastMentionTs = maxMentionTs;
+  s.lastOwnMsgTs = maxOwnTs;
+  s.watchedRoots = liveRoots;
+  s.channelWideBuffer = [...s.channelWideBuffer, ...bufferNew];
+  saveMentions(s);
+  log(
+    `mentions xong — ${immediate.length} báo ngay, ${bufferNew.length} channel-wide gom vào digest, ${liveRoots.length} root đang theo dõi`
+  );
+}
+
+/** Gom broadcast <!channel> (mention hoặc reply) tích luỹ trong ngày → 1 tin duy nhất, rồi xoá buffer. */
+async function flushChannelWideDigest() {
+  const ms = loadMentions();
+  if (!ms.channelWideBuffer.length) return;
+  const lines = [...ms.channelWideBuffer]
+    .sort((a, b) => parseFloat(a.ts) - parseFloat(b.ts))
+    .map(
+      (it) =>
+        `• _${it.kind}_ ${shortText(it.text)} — ${it.userName} — #${it.channelName} — <${it.permalink}|🔗 xem>`
+    );
+  await postToSam(`📢 *Channel-wide hôm qua* (${lines.length})\n` + lines.join("\n"));
+  ms.channelWideBuffer = [];
+  saveMentions(ms);
+}
+
 // ==================== DIGEST (08:45) ====================
 async function digest() {
   const s = load();
   if (await ensureSeeded(s)) return;
   drainInboxInto(s);
   await scan(s);
+  await flushChannelWideDigest();
   const open = openTasks(s).sort((a, b) => a.deadlineMs - b.deadlineMs);
   if (!open.length) {
     await postToSam("🗒️ *Follow-up @elon* — sáng nay không có việc nào đang chờ. 🎉");
@@ -344,10 +475,11 @@ try {
   if (cmd === "heartbeat") await heartbeat();
   else if (cmd === "digest") await digest();
   else if (cmd === "checklist") await checklist();
+  else if (cmd === "mentions") await mentionsScan();
   else if (cmd === "scan") await scanOnly();
   else if (cmd === "seed") await seed();
   else {
-    console.error(`Unknown command: ${cmd} (heartbeat|digest|checklist|scan|seed)`);
+    console.error(`Unknown command: ${cmd} (heartbeat|digest|checklist|mentions|scan|seed)`);
     process.exit(1);
   }
 } catch (e) {

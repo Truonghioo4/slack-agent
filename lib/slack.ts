@@ -126,6 +126,45 @@ export async function searchElonMentions(): Promise<SearchMatch[]> {
   return out;
 }
 
+/** Tìm mọi message mention @Sam (bất kỳ ai viết) trong `daysBack` ngày qua — dùng cho mentions-watch. */
+export async function searchSamMentions(daysBack?: number): Promise<SearchMatch[]> {
+  return searchByQuery(`<@${SAM_UID}>${afterClause(daysBack)}`);
+}
+
+/** Tìm message do chính Sam viết trong `daysBack` ngày qua — để dò root thread cần theo dõi reply. */
+export async function searchSamOwnMessages(daysBack?: number): Promise<SearchMatch[]> {
+  return searchByQuery(`from:<@${SAM_UID}>${afterClause(daysBack)}`);
+}
+
+function afterClause(daysBack?: number): string {
+  if (!daysBack) return "";
+  const d = new Date(Date.now() - daysBack * 86400_000);
+  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return ` after:${iso}`;
+}
+
+async function searchByQuery(query: string): Promise<SearchMatch[]> {
+  const out: SearchMatch[] = [];
+  let page = 1;
+  for (; page <= 5; page++) {
+    const j = await call("user", "search.messages", { query, count: "100", sort: "timestamp", page: String(page) });
+    if (!j.ok) break;
+    for (const m of j.messages?.matches ?? []) {
+      out.push({
+        channelId: m.channel?.id,
+        channelName: m.channel?.name || m.channel?.id,
+        ts: m.ts,
+        user: m.user,
+        text: m.text ?? "",
+        permalink: m.permalink,
+      });
+    }
+    const pg = j.messages?.pagination;
+    if (!pg || page >= (pg.page_count || 1)) break;
+  }
+  return out;
+}
+
 /** true nếu Sam đã thả reaction bất kỳ lên message gốc.
  *  Dùng conversations.replies (messages[0] = chính message gốc, có sẵn mảng `reactions`)
  *  chứ KHÔNG dùng reactions.get: cả user_token lẫn bot_token đều thiếu `reactions:read`,
@@ -159,6 +198,32 @@ export async function samThreadReplies(channel: string, ts: string): Promise<Thr
   return (j.messages ?? [])
     .filter((m: any) => m.ts !== ts && m.user === SAM_UID && m.text && !AUTO_PREFIX.test(m.text.trim()))
     .map((m: any) => ({ ts: m.ts, text: m.text as string }));
+}
+
+export interface OtherReply {
+  ts: string;
+  text: string;
+  user: string;
+}
+
+/** Reply của NGƯỜI KHÁC (không phải Sam/elon) sau `afterTs` trong thread `rootTs` — dùng để phát
+ *  hiện "ai đó reply message của Sam". `rootTs` ở đây là ts message Sam viết, có thể KHÔNG phải
+ *  root thật của thread nếu Sam đăng giữa 1 thread khác — cùng giới hạn best-effort như
+ *  samThreadReplies (conversations.replies cần đúng root; sai thì API trả rỗng, không crash). */
+export async function otherRepliesAfter(channel: string, rootTs: string, afterTs: string): Promise<OtherReply[]> {
+  const j = await call("user", "conversations.replies", { channel, ts: rootTs, limit: "50" });
+  if (!j.ok) return [];
+  return (j.messages ?? [])
+    .filter(
+      (m: any) =>
+        m.ts !== rootTs &&
+        parseFloat(m.ts) > parseFloat(afterTs) &&
+        m.user &&
+        m.user !== SAM_UID &&
+        m.user !== ELON_UID &&
+        m.text
+    )
+    .map((m: any) => ({ ts: m.ts, text: m.text as string, user: m.user as string }));
 }
 
 /** Post reply trong thread AS ELON (xoxb). Tin dài tự tách thành nhiều message.

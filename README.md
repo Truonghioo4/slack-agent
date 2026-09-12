@@ -74,8 +74,29 @@ Mỗi mốc 1 lần. Bỏ lỡ nhiều mốc (tool từng chết) → khi sống
 - **React** bất kỳ emoji lên message gốc → đóng ở nhịp heartbeat kế (không realtime: chưa subscribe event `reaction_added`).
 
 ## Digest
-- **08:45** — digest đầy đủ (Quá hạn / ≤48h / Đang chờ / Chờ deadline).
+- **08:45** — digest đầy đủ (Quá hạn / ≤48h / Đang chờ / Chờ deadline) + flush channel-wide gom trong ngày.
 - **18:00** — checklist ngắn + Slack link mỗi item.
+
+## Mentions/replies watch (mỗi 30' — `mentions`)
+Sam yêu cầu 2026-09-12: "fu tất cả message mention anh, hoặc reply lại message của a, tổng hợp
+như trên. Các message `<!channel>` thì tổng hợp sumup 1 ngày 1 lần." Khác `heartbeat` (mention
+@elon do CHÍNH Sam viết, track task có deadline) — đây là mention/reply **@Sam do NGƯỜI KHÁC
+viết**, chỉ báo, không track/nhắc mốc. State riêng: `data/mentions.json`.
+
+- **Mention**: `search.messages` query `<@US59J9CRM>`, giới hạn `after:` 2 ngày để bound cost. Bỏ
+  elon, bỏ chính Sam, bỏ mọi thứ trong `#sam-daily-digest` (elon tự mention Sam ở đó trong MỌI tin
+  báo — không lọc sẽ tạo vòng lặp tự-thấy-mình).
+- **Reply**: không có search operator "reply tới message của X" trong Slack API. Cách làm: mỗi
+  lượt chạy dò message Sam vừa viết (`from:<@US59J9CRM>`) làm **root theo dõi**, rồi
+  `conversations.replies` từng root tìm reply mới của người khác. Root chỉ giữ 24h
+  (`ROOT_TTL_MS` trong `lib/mentionsStore.ts`) — bound số lượt gọi `conversations.replies` mỗi
+  nhịp. ⚠️ Nếu chính message Sam viết lại là 1 reply nằm giữa thread người khác mở, `ts` đó
+  KHÔNG phải root thật của thread → `conversations.replies` có thể trả rỗng thay vì lỗi (best-effort,
+  giống caveat `samThreadReplies`/`samReacted` đã có sẵn — chấp nhận bỏ sót case hiếm này).
+- **`<!channel>` broadcast**: nếu message match (mention hoặc reply) chứa `<!channel>` → không báo
+  ngay, gom vào `channelWideBuffer`, flush 1 lần/ngày ở `digest` (08:45).
+- Chống burst khi deploy: cùng cơ chế `seeded` như tasks store — lần chạy đầu chỉ chốt mốc
+  (`lastMentionTs`/`lastOwnMsgTs`), không báo lịch sử.
 
 ## Chống burst khi deploy
 Store có cờ `seeded`. Lần chạy đầu (chưa seeded) → **backfill** mọi mention 7 ngày qua thành "đã xử lý" và KHÔNG hành động → bot chỉ xử lý mention MỚI. Có thể chạy tay `bun run runner.ts seed`.
@@ -85,6 +106,7 @@ Store có cờ `seeded`. Lần chạy đầu (chưa seeded) → **backfill** m�
 bun run runner.ts scan        # dry-run: phân luồng + in, KHÔNG execute/ack/save
 bun run runner.ts seed        # backfill mention hiện có (đánh dấu đã xử lý)
 bun run runner.ts heartbeat   # scan + xử lý luồng + nhắc mốc + deadline (30' cron)
+bun run runner.ts mentions    # mention/reply @Sam do người khác viết (30' cron)
 bun run runner.ts digest      # 08:45
 bun run runner.ts checklist   # 18:00
 bun test                      # unit test helper thuần
@@ -113,14 +135,15 @@ Nội dung trong ``` và `` ` `` được cất ra trước mọi phép thay th�
 
 ## Kiến trúc
 ```
-runner.ts        # heartbeat | digest | checklist | scan | seed
-lib/route.ts     # Haiku phân luồng + parse deadline reply + executor (Sonnet/Opus)
-lib/llm.ts       # spawn claude CLI (alias model = latest tier)
-lib/slack.ts     # READ bằng user_token (search.messages, reactions.get, conversations.replies, getPermalink, users.info) + auto-refresh
-                 # WRITE toàn bộ bằng bot_token/xoxb (chat.postMessage thread & DM, reactions, join) → elon nói bằng danh tính riêng
-lib/parse.ts     # deadline math + mốc 80/100/120 + extractJson (helper thuần, có test)
-lib/format.ts    # Markdown -> mrkdwn + cắt tin dài (helper thuần, có test)
-lib/store.ts     # data/tasks.json (gitignored)
+runner.ts          # heartbeat | digest | checklist | mentions | scan | seed
+lib/route.ts       # Haiku phân luồng + parse deadline reply + executor (Sonnet/Opus)
+lib/llm.ts         # spawn claude CLI (alias model = latest tier)
+lib/slack.ts       # READ bằng user_token (search.messages, reactions.get, conversations.replies, getPermalink, users.info) + auto-refresh
+                   # WRITE toàn bộ bằng bot_token/xoxb (chat.postMessage thread & DM, reactions, join) → elon nói bằng danh tính riêng
+lib/parse.ts       # deadline math + mốc 80/100/120 + extractJson (helper thuần, có test)
+lib/format.ts      # Markdown -> mrkdwn + cắt tin dài (helper thuần, có test)
+lib/store.ts       # data/tasks.json (gitignored) — FOLLOW_UP/REMIND_ME tasks
+lib/mentionsStore.ts  # data/mentions.json (gitignored) — mention/reply @Sam watch (xem mục Mentions/replies watch)
 ```
 
 ## Token / scope
@@ -140,15 +163,16 @@ Mẫu manifest tham chiếu (app anh em): `30-projects/sam-pa/SLACK-SCOPES.md:16
 
 ## Deploy (Mac Mini home) — pm2
 
-4 app trong `ecosystem.config.cjs` (**đã bỏ launchd từ 2026-08-12**):
+5 app trong `ecosystem.config.cjs` (**đã bỏ launchd từ 2026-08-12**):
 | App pm2 | Lịch | Runtime | Trạng thái bình thường |
 |---------|------|---------|------------------------|
 | `elon-daemon` | chạy liên tục (real-time) | **node** | `online` |
 | `elon-heartbeat` | `*/30 * * * *` | bun | `stopped` giữa 2 nhịp |
+| `elon-mentions` | `*/30 * * * *` | bun | `stopped` giữa 2 nhịp |
 | `elon-digest` | `45 8 * * *` | bun | `stopped` giữa 2 nhịp |
 | `elon-checklist` | `0 18 * * *` | bun | `stopped` giữa 2 nhịp |
 
-3 job cron để `autorestart:false` + `cron_restart` → chạy xong tự exit, nên **`stopped` là đúng, không phải lỗi**.
+4 job cron để `autorestart:false` + `cron_restart` → chạy xong tự exit, nên **`stopped` là đúng, không phải lỗi**.
 
 ```bash
 pm2 start ecosystem.config.cjs && pm2 save   # cài / cập nhật

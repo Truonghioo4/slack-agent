@@ -59,6 +59,7 @@ module.exports = {
       env,
     },
     job("elon-heartbeat", "heartbeat", "*/30 * * * *"),
+    job("elon-mentions", "mentions", "*/30 * * * *"),
     job("elon-digest", "digest", "45 8 * * *"),
     job("elon-checklist", "checklist", "0 18 * * *"),
   ],
