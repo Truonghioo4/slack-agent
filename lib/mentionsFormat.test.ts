@@ -5,6 +5,7 @@ import {
   ackPhrase,
   ACK_PHRASES,
   shortText,
+  pickAssignee,
 } from "./mentionsFormat.ts";
 
 test("renderDigest: 1 người trả lời → 1 dòng, không gạch đầu dòng", () => {
@@ -96,4 +97,11 @@ test("ackPhrase: deterministic + nằm trong danh sách Sam chốt", () => {
 test("shortText: cắt và giữ 1 dòng", () => {
   expect(shortText("a\n  b")).toBe("a b");
   expect(shortText("x".repeat(210)).endsWith("…")).toBe(true);
+});
+
+test("pickAssignee: bỏ đại từ, giữ tên thật / mã user", () => {
+  expect(pickAssignee(["e"])).toBe("");
+  expect(pickAssignee(["em", "Tùng"])).toBe("Tùng");
+  expect(pickAssignee(["<@U0565JU98BD>"])).toBe("<@U0565JU98BD>");
+  expect(pickAssignee([])).toBe("");
 });

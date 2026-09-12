@@ -90,3 +90,14 @@ export function parseSamCommand(text: string, maxN: number): SamCommand {
   if (lines.length === 1 && READ_ALL.test(raw)) return { kind: "read_all" };
   return { kind: "unknown" };
 }
+
+// ---- Người được giao ----
+
+// Haiku hay trích ra đại từ thay vì tên ("e", "em", "ae", "mn") — đo thật 2026-09-12: 2/4 việc
+// bắt được có assignee = "e". Gọi "E ơi," là hỏng giọng, nên lọc bỏ, thà không gọi tên.
+const PRONOUN = /^(e|em|a|anh|ae|mn|mng|mọi người|moi nguoi|cả nhà|ca nha|team|các bạn|cac ban|bạn|ban)$/i;
+
+/** Tên thật đầu tiên trong danh sách (bỏ đại từ). Không có → "" (câu nhắc sẽ không gọi tên). */
+export function pickAssignee(assignees: string[]): string {
+  return assignees.map((a) => a.trim()).find((a) => a && !PRONOUN.test(a)) ?? "";
+}

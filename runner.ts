@@ -54,6 +54,7 @@ import {
   parseSamCommand,
   ackPhrase,
   shortText,
+  pickAssignee,
   type RenderGroup,
 } from "./lib/mentionsFormat.ts";
 import { summarizeSamLines, classifyCommand, detectAssignments, draftNudge } from "./lib/replyIntent.ts";
@@ -572,7 +573,10 @@ async function nudge() {
     if (NOW - it.createdMs < NUDGE_AFTER_MS) continue;
     if (!inBusinessHours(NOW)) continue;
 
-    const who = it.assignees[0] ?? "";
+    // DM: assignee chính là người đối diện — channelName của DM là user id, đổi ra tên thật.
+    const who =
+      pickAssignee(it.assignees) ||
+      (it.channel.startsWith("D") && /^U/.test(it.channelName) ? await userName(it.channelName) : "");
     const text = await draftNudge(it.content, who, it.deadline);
     it.draft = text;
     it.status = "nudged";

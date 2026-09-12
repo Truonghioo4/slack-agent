@@ -99,7 +99,9 @@ việc giao cho trợ lý <@U0B7DNBLD8R> (elon), hoặc câu chỉ trả lời/�
 ${chunk.map((c) => `[${c.n}] ${c.text}`).join("\n")}
 
 Trả về DUY NHẤT JSON, key = số trong ngoặc vuông, CHỈ chứa tin là giao việc:
-{"3":{"content":"tóm tắt việc ≤15 từ","assignees":["tên hoặc <@U...>"],"deadline":"YYYY-MM-DD HH:MM hoặc null"}}
+{"3":{"content":"tóm tắt việc ≤15 từ","assignees":["tên riêng hoặc <@U...>"],"deadline":"YYYY-MM-DD HH:MM hoặc null"}}
+assignees CHỈ nhận tên riêng hoặc mã <@U...>. TUYỆT ĐỐI không trả đại từ ("e", "em", "ae", "mn",
+"mọi người", "team") — không biết tên thì trả [].
 Không tin nào là giao việc → {}.`
     );
     if (!j) continue;
