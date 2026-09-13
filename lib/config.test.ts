@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { clearConfigCache, defaultConfig, loadConfig, validateConfig } from "./config.ts";
 
 function withConfig(path: string, run: () => void): void {
@@ -34,7 +35,10 @@ test("bot config JSONC normalize field và resolve path relative theo tool", () 
       const config = loadConfig();
       expect(config.owner.name).toBe("Linh");
       expect(config.owner.selfAs).toBe(defaultConfig().owner.selfAs);
-      expect(config.paths.dataDir).toEndWith("tools/slack-elon-bot/tmp/data");
+      // Không so với tên thư mục tool (repo này được copy đi nơi khác thì tên đổi) —
+      // chỉ cần: path tương đối đã thành tuyệt đối và bám đúng thư mục chứa lib/.
+      expect(isAbsolute(config.paths.dataDir)).toBe(true);
+      expect(config.paths.dataDir).toBe(resolve(dirname(fileURLToPath(import.meta.url)), "..", "tmp/data"));
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
