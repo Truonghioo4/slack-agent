@@ -344,3 +344,25 @@ Log: `pm2 logs <app>` (file ở `~/.pm2/logs/`). Registry: `jobs.json` (repo roo
 - Poll 30' = scheduler nhắc + **lưới an toàn** cho mention ở channel daemon không nhận event (bot chưa là member). Mention lần đầu ở channel lạ do poll bắt (báo ở kênh digest (`channels.digest`)); sau khi bot join thì realtime.
 
 Khi migrate từ triển khai cũ, retire service cũ theo LaunchAgent của máy đó. Ví dụ máy gốc: `launchctl bootout` + `com.avada.elon-bot.plist.disabled`.
+
+## Repo độc lập & cách đồng bộ
+
+Tool này vừa nằm trong repo nội bộ của tác giả (`tools/slack-elon-bot/`), vừa được publish thành
+repo riêng để người khác clone về dùng:
+
+- Repo phát hành: `git@gitlab.com:agf11/slack-bot-assistant.git` (nhánh `main`)
+- Bản làm việc trên máy tác giả: `30-projects/slack-bot-assistant`
+
+Đẩy thay đổi từ repo nội bộ ra repo phát hành (chạy ở gốc repo nội bộ):
+
+```bash
+git subtree split --prefix=tools/slack-elon-bot -b slack-bot-assistant-export
+cd 30-projects/slack-bot-assistant
+git fetch <đường-dẫn-repo-nội-bộ> slack-bot-assistant-export
+git merge --ff-only FETCH_HEAD && git push
+```
+
+Không dùng `--rejoin`: nó chèn commit merge "Split ..." vào lịch sử repo nội bộ.
+
+`config/bot.jsonc` và `.env` KHÔNG đi theo git (đã gitignore) — mỗi máy tự chạy `bun run setup`
+để sinh ra, nên một lần publish không mang danh tính hay token của ai sang máy người khác.
