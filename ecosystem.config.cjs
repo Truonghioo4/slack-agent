@@ -25,16 +25,24 @@ const NODE = binary("NODE_BIN", "node", ["/opt/homebrew/bin/node", "/usr/local/b
 const botName = botConfigName().replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "elon";
 
 // Ưu tiên env → .env → keys JSON, giống lib/secrets.ts. Hàm ngắn vì CJS không import được TypeScript.
-function signalsToken() {
-  if (process.env.SIGNALS_WEBHOOK_TOKEN) return process.env.SIGNALS_WEBHOOK_TOKEN;
+let dotenvCache;
+function dotenv() {
+  if (dotenvCache) return dotenvCache;
+  const env = {};
   try {
-    const env = {};
     for (const line of readFileSync(resolve(DIR, ".env"), "utf8").split(/\r?\n/)) {
       const match = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*)\s*$/);
       if (match) env[match[1]] = match[2].replace(/^['"]|['"]$/g, "");
     }
-    if (env.SIGNALS_WEBHOOK_TOKEN) return env.SIGNALS_WEBHOOK_TOKEN;
   } catch {}
+  return dotenvCache = env;
+}
+function envValue(name, fallback) {
+  return process.env[name] || dotenv()[name] || fallback;
+}
+function signalsToken() {
+  const token = envValue("SIGNALS_WEBHOOK_TOKEN", "");
+  if (token) return token;
   try {
     const path = process.env.AG_KEYS_PATH || configValue("keysFile");
     if (!path) return "";
@@ -50,9 +58,9 @@ const env = {
   BUN_NO_AUTO_INSTALL: "1",
   DO_NOT_TRACK: "1",
   SIGNALS_WEBHOOK_TOKEN: signalsToken(),
-  SIGNALS_PORT: "8788", // 8787 đã bị `bun run src/cli.ts bot:serve` chiếm trên Mac Mini
+  SIGNALS_PORT: envValue("SIGNALS_PORT", "8788"), // 8787 đã bị `bun run src/cli.ts bot:serve` chiếm trên Mac Mini
   // Mặc định chỉ local. Ví dụ bind `100.105.144.109` qua SIGNALS_HOST nếu Grafana/deadman ở máy khác cần gọi Tailscale.
-  SIGNALS_HOST: process.env.SIGNALS_HOST || "127.0.0.1",
+  SIGNALS_HOST: envValue("SIGNALS_HOST", "127.0.0.1"),
 };
 
 const job = (name, arg, cron) => ({

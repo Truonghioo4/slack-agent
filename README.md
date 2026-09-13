@@ -48,7 +48,7 @@ Private channel có thể cần bot được invite thủ công; user token cầ
 | `AG_KEYS_PATH` | Ghi đè `paths.keysFile` fallback |
 | `CLAUDE_BIN` | Ghi đè binary Claude |
 | `SLACK_*` | Token Slack; ưu tiên hơn `.env` và keys JSON |
-| `SIGNALS_HOST`, `SIGNALS_PORT`, `SIGNALS_WEBHOOK_TOKEN`, `SIGNALS_STATE_PATH`, `SIGNALS_CONFIG_PATH` | Cấu hình signal webhook/state |
+| `SIGNALS_HOST`, `SIGNALS_PORT`, `SIGNALS_WEBHOOK_TOKEN`, `SIGNALS_STATE_PATH`, `SIGNALS_CONFIG_PATH` | Cấu hình signal webhook/state; `SIGNALS_HOST` và `SIGNALS_PORT` đọc từ shell env hoặc `.env` (shell ưu tiên) |
 | `BOT_DRY=1` | Không gửi message Slack, chỉ in thao tác gửi. `ELON_DRY` là alias tương thích; `BOT_DRY` ưu tiên. |
 | `BOT_TASKS_PATH` | Ghi đè file tasks. `ELON_TASKS_PATH` là alias tương thích; tên mới ưu tiên. |
 | `BOT_MENTIONS_PATH` | Ghi đè file mentions. `ELON_MENTIONS_PATH` là alias tương thích; tên mới ưu tiên. |
