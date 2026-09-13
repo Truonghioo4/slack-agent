@@ -356,6 +356,8 @@ repo riêng để người khác clone về dùng:
 Đẩy thay đổi từ repo nội bộ ra repo phát hành (chạy ở gốc repo nội bộ):
 
 ```bash
+# -b từ chối ghi đè branch cũ, nên xoá trước khi split lại
+git branch -D slack-bot-assistant-export 2>/dev/null
 git subtree split --prefix=tools/slack-elon-bot -b slack-bot-assistant-export
 cd 30-projects/slack-bot-assistant
 git fetch <đường-dẫn-repo-nội-bộ> slack-bot-assistant-export
