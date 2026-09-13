@@ -1,41 +1,44 @@
 #!/usr/bin/env bun
-// Slack client cho elon follow-up bot.
-// - user_token (Sam): READS — search.messages, reactions.get, conversations.replies, chat.getPermalink, users.info
-// - bot_token (elon): WRITE mặc định — chat.postMessage (thread + #sam-daily-digest), reactions, join
-// - user_token còn dùng để WRITE AS SAM (postThreadAsSam) ở 2 lối hẹp: lệnh "ok all"/bullet của Sam,
-//   và nhắc hộ sau 24h — xem README mục "Nói bằng tên Sam".
+// Slack client cho bot follow-up.
+// - user_token (chủ): READS — search.messages, reactions.get, conversations.replies, chat.getPermalink, users.info
+// - bot_token (bot): WRITE mặc định — chat.postMessage (thread + digest), reactions, join
+// - user_token còn dùng để WRITE AS OWNER (postThreadAsOwner) ở 2 lối hẹp: lệnh "ok all"/bullet của chủ,
+//   và nhắc hộ sau 24h — xem README mục "Nói bằng tên chủ".
 // user_token tự refresh khi hết hạn (port từ slack-digest/pull-messages.ts).
 
-import { readFileSync, writeFileSync } from "fs";
 import { splitForSlack } from "./format.ts";
+import { loadConfig } from "./config.ts";
+import { getSecrets, requireSecret, saveUserToken } from "./secrets.ts";
 
-const KEYS_PATH =
-  process.env.AG_KEYS_PATH || `${process.env.HOME}/Desktop/sources/ceo-brain/private/ag_keys.json`;
+// Giữ kiểu export string để các caller cũ không đổi. Token mới là phần bắt buộc phải đọc lười:
+// import lib/slack.ts vẫn chạy được trước khi người dùng làm `bun run setup`.
+const config = loadConfig();
+export const BOT_UID = config.bot.slackUserId; // bot user
+export const OWNER_UID = config.owner.slackUserId; // Chủ workspace
+export const OWNER_DM = config.channels.ownerDm; // DM chủ ↔ bot (chỉ để NHẬN tin, không dùng để báo)
+export const DIGEST_CHANNEL = config.channels.digest; // Kênh bot báo cho chủ
 
-export const ELON_UID = "U0B7DNBLD8R"; // @elon (bot user)
-export const SAM_UID = "US59J9CRM"; // Sam
-export const SAM_DM = "D0B891RD22U"; // DM Sam ↔ elon (chỉ để NHẬN tin Sam nhắn, không dùng để báo)
-export const SAM_CHANNEL = "C09JVHX2UBZ"; // #sam-daily-digest — nơi elon báo cho Sam
+let USER_TOKEN: string | null = null;
+let BOT_TOKEN: string | null = null;
 
-const keys = JSON.parse(readFileSync(KEYS_PATH, "utf-8"));
-let USER_TOKEN: string = keys.slack_elon_bot.user_token;
-const BOT_TOKEN: string = keys.slack_elon_bot.bot_token;
+function tokenFor(kind: "user" | "bot"): string {
+  if (kind === "user") return USER_TOKEN ?? (USER_TOKEN = requireSecret("SLACK_USER_TOKEN"));
+  return BOT_TOKEN ?? (BOT_TOKEN = requireSecret("SLACK_BOT_TOKEN"));
+}
 
 async function refreshUserToken(): Promise<void> {
-  const k = keys.slack_elon_bot;
-  if (!k.refresh_token) throw new Error("No refresh_token cho slack_elon_bot — cần re-auth bot.");
-  const basic = Buffer.from(`${k.client_id}:${k.client_secret}`).toString("base64");
+  const secrets = getSecrets();
+  if (!secrets.SLACK_REFRESH_TOKEN) throw new Error(`No refresh_token cho ${loadConfig().paths.keysBlock} — cần re-auth bot.`);
+  const basic = Buffer.from(`${requireSecret("SLACK_CLIENT_ID")}:${requireSecret("SLACK_CLIENT_SECRET")}`).toString("base64");
   const r = await fetch("https://slack.com/api/oauth.v2.access", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Basic ${basic}` },
-    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: k.refresh_token }),
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: secrets.SLACK_REFRESH_TOKEN }),
   });
   const j: any = await r.json();
   if (!j.ok) throw new Error(`Refresh user_token failed: ${j.error}`);
   USER_TOKEN = j.access_token;
-  keys.slack_elon_bot.user_token = j.access_token;
-  if (j.refresh_token) keys.slack_elon_bot.refresh_token = j.refresh_token;
-  writeFileSync(KEYS_PATH, JSON.stringify(keys, null, 2));
+  saveUserToken(j.access_token, j.refresh_token);
   console.log("[token] user_token refreshed");
 }
 
@@ -52,7 +55,7 @@ async function call(
   retries = 5
 ): Promise<any> {
   for (let i = 0; i < retries; i++) {
-    const bearer = token === "user" ? USER_TOKEN : BOT_TOKEN;
+    const bearer = tokenFor(token);
     let r: Response;
     if (opts.post) {
       r = await fetch(`https://slack.com/api/${method}`, {
@@ -96,13 +99,13 @@ export interface SearchMatch {
   context?: string; // message xung quanh (previous/next) để router hiểu ngữ cảnh
 }
 
-/** Tìm mọi message mention @elon do Sam viết trong 7 ngày qua. */
-export async function searchElonMentions(): Promise<SearchMatch[]> {
+/** Tìm mọi message mention bot do chủ viết trong 7 ngày qua. */
+export async function searchBotMentions(): Promise<SearchMatch[]> {
   const out: SearchMatch[] = [];
   let page = 1;
   for (; page <= 5; page++) {
     const j = await call("user", "search.messages", {
-      query: `<@${ELON_UID}> from:<@${SAM_UID}>`,
+      query: `<@${BOT_UID}> from:<@${OWNER_UID}>`,
       count: "100",
       sort: "timestamp",
       page: String(page),
@@ -128,14 +131,14 @@ export async function searchElonMentions(): Promise<SearchMatch[]> {
   return out;
 }
 
-/** Tìm mọi message mention @Sam (bất kỳ ai viết) trong `daysBack` ngày qua — dùng cho mentions-watch. */
-export async function searchSamMentions(daysBack?: number): Promise<SearchMatch[]> {
-  return searchByQuery(`<@${SAM_UID}>${afterClause(daysBack)}`);
+/** Tìm mọi message mention chủ (bất kỳ ai viết) trong `daysBack` ngày qua — dùng cho mentions-watch. */
+export async function searchOwnerMentions(daysBack?: number): Promise<SearchMatch[]> {
+  return searchByQuery(`<@${OWNER_UID}>${afterClause(daysBack)}`);
 }
 
-/** Tìm message do chính Sam viết trong `daysBack` ngày qua — để dò root thread cần theo dõi reply. */
-export async function searchSamOwnMessages(daysBack?: number): Promise<SearchMatch[]> {
-  return searchByQuery(`from:<@${SAM_UID}>${afterClause(daysBack)}`);
+/** Tìm message do chính chủ viết trong `daysBack` ngày qua — để dò root thread cần theo dõi reply. */
+export async function searchOwnerMessages(daysBack?: number): Promise<SearchMatch[]> {
+  return searchByQuery(`from:<@${OWNER_UID}>${afterClause(daysBack)}`);
 }
 
 function afterClause(daysBack?: number): string {
@@ -167,20 +170,20 @@ async function searchByQuery(query: string): Promise<SearchMatch[]> {
   return out;
 }
 
-/** true nếu Sam đã thả reaction bất kỳ lên message gốc.
+/** true nếu chủ đã thả reaction bất kỳ lên message gốc.
  *  Dùng conversations.replies (messages[0] = chính message gốc, có sẵn mảng `reactions`)
  *  chứ KHÔNG dùng reactions.get: cả user_token lẫn bot_token đều thiếu `reactions:read`,
  *  reactions.get trả missing_scope → hàm này im lặng luôn false (đóng-task-bằng-react chết). */
-export async function samReacted(channel: string, ts: string): Promise<boolean> {
+export async function ownerReacted(channel: string, ts: string): Promise<boolean> {
   const j = await call("user", "conversations.replies", { channel, ts, limit: "1" });
   if (!j.ok) {
-    console.error(`samReacted ${channel}/${ts}: ${j.error}`);
+    console.error(`ownerReacted ${channel}/${ts}: ${j.error}`);
     return false;
   }
   const root = (j.messages ?? []).find((m: any) => m.ts === ts);
   const reactions = root?.reactions ?? [];
-  // Chỉ reaction của SAM mới đóng task — reaction ⏳/✅ của chính elon thì không.
-  return reactions.some((rx: any) => (rx.users ?? []).includes(SAM_UID));
+  // Chỉ reaction của chủ mới đóng task — reaction ⏳/✅ của chính bot thì không.
+  return reactions.some((rx: any) => (rx.users ?? []).includes(OWNER_UID));
 }
 
 export interface ThreadReply {
@@ -188,17 +191,17 @@ export interface ThreadReply {
   text: string;
 }
 
-// Prefix của các post TỰ ĐỘNG. Từ khi elon ghi bằng xoxb, post của elon mang user id bot nên đã bị
-// filter `m.user === SAM_UID` loại sẵn. Vẫn giữ prefix này để chặn post tự động ĐỜI xoxp còn nằm
-// trong thread cũ (mang user id Sam) bị đọc nhầm thành reply deadline/done.
+// Prefix của các post TỰ ĐỘNG. Từ khi bot ghi bằng xoxb, post của bot mang user id bot nên đã bị
+// filter `m.user === OWNER_UID` loại sẵn. Vẫn giữ prefix này để chặn post tự động ĐỜI xoxp còn nằm
+// trong thread cũ (mang user id chủ) bị đọc nhầm thành reply deadline/done.
 const AUTO_PREFIX = /^(📌|✅|⏰|🔔|🚨|💬|⚙️|🗒️|❓|⏳|⚠️)/u;
 
-/** Các reply THỰC của Sam trong thread (bỏ message gốc + bỏ post tự động của elon). */
-export async function samThreadReplies(channel: string, ts: string): Promise<ThreadReply[]> {
+/** Các reply THỰC của chủ trong thread (bỏ message gốc + bỏ post tự động của bot). */
+export async function ownerThreadReplies(channel: string, ts: string): Promise<ThreadReply[]> {
   const j = await call("user", "conversations.replies", { channel, ts, limit: "50" });
   if (!j.ok) return [];
   return (j.messages ?? [])
-    .filter((m: any) => m.ts !== ts && m.user === SAM_UID && m.text && !AUTO_PREFIX.test(m.text.trim()))
+    .filter((m: any) => m.ts !== ts && m.user === OWNER_UID && m.text && !AUTO_PREFIX.test(m.text.trim()))
     .map((m: any) => ({ ts: m.ts, text: m.text as string }));
 }
 
@@ -212,13 +215,13 @@ export interface ThreadUpdate {
   rootText: string;
   rootUser: string;
   others: OtherReply[]; // reply của người khác sau `afterTs`
-  samLatestTs: string | null; // reply MỚI NHẤT của Sam sau `afterTs` — tín hiệu "anh đã vào thread, chốt sổ phần trước"
-  samLatestText: string; // nội dung câu đó → thành dòng "Sam: ..." cho vòng theo dõi kế tiếp
+  ownerLatestTs: string | null; // reply MỚI NHẤT của chủ sau `afterTs` — tín hiệu đã vào thread, chốt sổ phần trước
+  ownerLatestText: string; // nội dung câu đó → thành dòng của chủ cho vòng theo dõi kế tiếp
 }
 
-/** Một lượt quét thread: text gốc + reply mới của người khác + mốc Sam vừa reply. Gộp trong 1 call
- *  conversations.replies. `rootTs` là ts message Sam viết, có thể KHÔNG phải root thật của thread nếu
- *  Sam đăng giữa thread người khác mở — cùng giới hạn best-effort như samThreadReplies (API trả rỗng,
+/** Một lượt quét thread: text gốc + reply mới của người khác + mốc chủ vừa reply. Gộp trong 1 call
+ *  conversations.replies. `rootTs` là ts message chủ viết, có thể KHÔNG phải root thật của thread nếu
+ *  chủ đăng giữa thread người khác mở — cùng giới hạn best-effort như ownerThreadReplies (API trả rỗng,
  *  không crash). */
 export async function threadUpdate(
   channel: string,
@@ -232,15 +235,15 @@ export async function threadUpdate(
   const after = msgs.filter(
     (m: any) => m.ts !== rootTs && parseFloat(m.ts) > parseFloat(afterTs) && m.text
   );
-  const samMsgs = after.filter((m: any) => m.user === SAM_UID && !AUTO_PREFIX.test(m.text.trim()));
+  const ownerMsgs = after.filter((m: any) => m.user === OWNER_UID && !AUTO_PREFIX.test(m.text.trim()));
   return {
     rootText: root?.text ?? "",
     rootUser: root?.user ?? "",
     others: after
-      .filter((m: any) => m.user && m.user !== SAM_UID && m.user !== ELON_UID)
+      .filter((m: any) => m.user && m.user !== OWNER_UID && m.user !== BOT_UID)
       .map((m: any) => ({ ts: m.ts, text: m.text as string, user: m.user as string })),
-    samLatestTs: samMsgs.length ? (samMsgs[samMsgs.length - 1].ts as string) : null,
-    samLatestText: samMsgs.length ? (samMsgs[samMsgs.length - 1].text as string) : "",
+    ownerLatestTs: ownerMsgs.length ? (ownerMsgs[ownerMsgs.length - 1].ts as string) : null,
+    ownerLatestText: ownerMsgs.length ? (ownerMsgs[ownerMsgs.length - 1].text as string) : "",
   };
 }
 
@@ -266,17 +269,17 @@ export async function postThread(channel: string, ts: string, text: string): Pro
   return first;
 }
 
-/** Reply trong thread AS SAM (xoxp) — elon nói bằng chính tài khoản anh. Chỉ dùng cho:
- *  (a) lệnh do CHÍNH Sam phát ra trong #sam-daily-digest ("ok all" / bullet theo số),
+/** Reply trong thread AS OWNER (xoxp) — bot nói bằng chính tài khoản chủ. Chỉ dùng cho:
+ *  (a) lệnh do CHÍNH chủ phát ra trong digest ("ok all" / bullet theo số),
  *  (b) nhắc hộ sau 24h im lặng.
- *  Lợi kèm: xoxp không dính `not_in_channel` ở private channel Sam đã là member. */
-export async function postThreadAsSam(
+ *  Lợi kèm: xoxp không dính `not_in_channel` ở private channel chủ đã là member. */
+export async function postThreadAsOwner(
   channel: string,
   ts: string,
   text: string
 ): Promise<{ ok: boolean; error?: string }> {
   if (DRY) {
-    console.log(`[DRY] postThreadAsSam → ${channel}/${ts}: ${text}`);
+    console.log(`[DRY] postThreadAsOwner → ${channel}/${ts}: ${text}`);
     return { ok: true };
   }
   const parts = splitForSlack(text);
@@ -292,12 +295,12 @@ export async function postThreadAsSam(
     if (i === 0) {
       first = { ok: !!j.ok, error: j.error };
       if (!j.ok) return first;
-    } else if (!j.ok) console.error(`postThreadAsSam phần ${i + 1}/${parts.length}: ${j.error}`);
+    } else if (!j.ok) console.error(`postThreadAsOwner phần ${i + 1}/${parts.length}: ${j.error}`);
   }
   return first;
 }
 
-// ---- Bot-identity actions (bot_token): reaction + join. Tách khỏi Sam để tránh tự-đóng-task. ----
+// ---- Bot-identity actions (bot_token): reaction + join. Tách khỏi chủ để tránh tự-đóng-task. ----
 export async function botReact(channel: string, ts: string, name: string): Promise<void> {
   const j = await call("bot", "reactions.add", { channel, timestamp: ts, name }, { post: true });
   if (!j.ok && j.error !== "already_reacted" && j.error !== "not_in_channel")
@@ -345,18 +348,18 @@ export async function threadContext(channel: string, threadTs: string, excludeTs
     .slice(0, 3000);
 }
 
-/** Reply đóng task: Sam nói done/xong/finish HOẶC bảo dừng theo dõi (stop fu, thôi fu, huỷ fu…)
- *  + có mention @elon. "stop fu" trước đây rơi vào luật "fu = FOLLOW_UP" nên chính câu bảo DỪNG
+/** Reply đóng task: chủ nói done/xong/finish HOẶC bảo dừng theo dõi (stop fu, thôi fu, huỷ fu…)
+ *  + có mention bot. "stop fu" trước đây rơi vào luật "fu = FOLLOW_UP" nên chính câu bảo DỪNG
  *  lại đẻ ra task mới (case #sam-daily-digest 2026-08-12) — giờ nó đóng task. */
 export const STOP_KW = /\b(stop|cancel|halt)\b|dừng|ngừng|thôi (fu|follow|theo dõi|nhắc)|huỷ|hủy|bỏ (fu|follow|theo dõi|qua đi)/i;
 export function isDoneReply(text: string): boolean {
   const kw = /\b(done|finish|finished)\b|xong|hoàn thành/i;
-  return (kw.test(text) || STOP_KW.test(text)) && text.includes(`<@${ELON_UID}>`);
+  return (kw.test(text) || STOP_KW.test(text)) && text.includes(`<@${BOT_UID}>`);
 }
 
 export async function getPermalink(channel: string, ts: string): Promise<string> {
   const j = await call("user", "chat.getPermalink", { channel, message_ts: ts });
-  return j.ok ? j.permalink : `https://avadaio.slack.com/archives/${channel}/p${ts.replace(".", "")}`;
+  return j.ok ? j.permalink : `https://${loadConfig().workspace.domain}/archives/${channel}/p${ts.replace(".", "")}`;
 }
 
 const userCache = new Map<string, string>();
@@ -370,23 +373,23 @@ export async function userName(id: string): Promise<string> {
   return name;
 }
 
-// ELON_DRY=1 → mọi lượt GỬI chỉ in ra stdout. Có để test luồng "nói bằng tên Sam" mà không
+// BOT_DRY=1 → mọi lượt GỬI chỉ in ra stdout. ELON_DRY vẫn là alias tương thích. Có để test luồng "nói bằng tên chủ" mà không
 // nhắn nhầm vào thread của người thật; không ảnh hưởng đường đọc.
-const DRY = process.env.ELON_DRY === "1";
+const DRY = (process.env.BOT_DRY ?? process.env.ELON_DRY) === "1";
 
-// ---- Writes: AS ELON (bot_token/xoxb). Cố ý KHÁC default xoxp của CLAUDE.md —
-// elon là danh tính riêng, không giả danh Sam. ----
+// ---- Writes: AS BOT (bot_token/xoxb). Cố ý KHÁC default xoxp của CLAUDE.md —
+// bot là danh tính riêng, không giả danh chủ. ----
 
-/** Báo Sam: post vào #sam-daily-digest (KHÔNG DM nữa), luôn mention @Sam để anh nhận notify. */
-export async function postToSam(text: string): Promise<string> {
-  const body = text.includes(`<@${SAM_UID}>`) ? text : `<@${SAM_UID}> ${text}`;
+/** Báo chủ: post vào digest channel (KHÔNG DM nữa), luôn mention chủ để nhận notify. */
+export async function postToOwner(text: string): Promise<string> {
+  const body = text.includes(`<@${OWNER_UID}>`) ? text : `<@${OWNER_UID}> ${text}`;
   if (DRY) {
-    console.log(`\n--- [DRY] postToSam ---\n${body}\n-----------------------\n`);
+    console.log(`\n--- [DRY] postToOwner ---\n${body}\n-----------------------\n`);
     return "dry.0";
   }
   let firstTs = "";
   for (const part of splitForSlack(body)) {
-    const j = await call("bot", "chat.postMessage", { channel: SAM_CHANNEL, text: part, unfurl_links: "false" } as any, {
+    const j = await call("bot", "chat.postMessage", { channel: DIGEST_CHANNEL, text: part, unfurl_links: "false" } as any, {
       post: true,
     });
     if (!j.ok) throw new Error(`chat.postMessage failed: ${j.error}`);
@@ -395,36 +398,36 @@ export async function postToSam(text: string): Promise<string> {
   return firstTs;
 }
 
-/** Có ai (không phải Sam/elon) nhắn trong `channel` sau `afterTs` không — dùng cho DM, nơi người ta
+/** Có ai (không phải chủ/bot) nhắn trong `channel` sau `afterTs` không — dùng cho DM, nơi người ta
  *  trả lời bằng message mới chứ không phải reply trong thread. */
 export async function anyOtherMessageAfter(channel: string, afterTs: string): Promise<boolean> {
   const j = await call("user", "conversations.history", { channel, oldest: afterTs, limit: "20" });
   if (!j.ok) return false;
   return (j.messages ?? []).some(
-    (m: any) => m.user && m.user !== SAM_UID && m.user !== ELON_UID && m.text && parseFloat(m.ts) > parseFloat(afterTs)
+    (m: any) => m.user && m.user !== OWNER_UID && m.user !== BOT_UID && m.text && parseFloat(m.ts) > parseFloat(afterTs)
   );
 }
 
-/** Lệnh Sam gõ trong #sam-daily-digest sau `afterTs`: cả tin top-level lẫn reply dưới digest
- *  (`digestTs`) — anh trả lời kiểu nào cũng bắt được. Chỉ lấy tin của CHÍNH Sam. */
-export async function samCommands(afterTs: string, digestTs?: string | null): Promise<ThreadReply[]> {
+/** Lệnh chủ gõ trong digest sau `afterTs`: cả tin top-level lẫn reply dưới digest
+ *  (`digestTs`) — chủ trả lời kiểu nào cũng bắt được. Chỉ lấy tin của CHÍNH chủ. */
+export async function ownerCommands(afterTs: string, digestTs?: string | null): Promise<ThreadReply[]> {
   const out: ThreadReply[] = [];
   const take = (msgs: any[]) => {
     for (const m of msgs) {
-      if (m.user !== SAM_UID || !m.text) continue;
+      if (m.user !== OWNER_UID || !m.text) continue;
       if (parseFloat(m.ts) <= parseFloat(afterTs || "0")) continue;
       if (AUTO_PREFIX.test(m.text.trim())) continue;
       out.push({ ts: m.ts, text: m.text as string });
     }
   };
   const h = await call("user", "conversations.history", {
-    channel: SAM_CHANNEL,
+    channel: DIGEST_CHANNEL,
     oldest: afterTs || "0",
     limit: "50",
   });
   if (h.ok) take(h.messages ?? []);
   if (digestTs) {
-    const r = await call("user", "conversations.replies", { channel: SAM_CHANNEL, ts: digestTs, limit: "50" });
+    const r = await call("user", "conversations.replies", { channel: DIGEST_CHANNEL, ts: digestTs, limit: "50" });
     if (r.ok) take((r.messages ?? []).filter((m: any) => m.ts !== digestTs));
   }
   const seen = new Set<string>();

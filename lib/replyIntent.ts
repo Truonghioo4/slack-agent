@@ -1,9 +1,11 @@
-// Tầng Haiku cho luồng mention/reply @Sam + nhắc 24h. Mọi lượt chạy đều `noTools`
+// Tầng Haiku cho luồng mention/reply chủ + nhắc 24h. Mọi lượt chạy đều `noTools`
 // (cùng ranh giới bảo mật như lib/route.ts: input có thể do người khác viết → không cho chạm file).
 
 import { runClaude } from "./llm.ts";
+import { loadConfig } from "./config.ts";
 import { extractJson } from "./parse.ts";
-import { shortText, type SamCommand } from "./mentionsFormat.ts";
+import { shortText, type OwnerCommand } from "./mentionsFormat.ts";
+import { persona } from "./persona.ts";
 
 const T = 90_000;
 
@@ -13,15 +15,16 @@ async function ask(prompt: string): Promise<any | null> {
   return extractJson(r.stdout);
 }
 
-/** Tóm tắt câu Sam đã viết cho từng thread → dòng "Sam: <tóm tắt>" trong digest.
+/** Tóm tắt câu chủ đã viết cho từng thread → dòng "chủ: <tóm tắt>" trong digest.
  *  Gộp cả batch vào 1 lượt Haiku (1 call/nhịp, không phải 1 call/thread). */
-export async function summarizeSamLines(
+export async function summarizeOwnerLines(
   items: { n: number; text: string }[]
 ): Promise<Record<number, string>> {
   const fallback = Object.fromEntries(items.map((i) => [i.n, shortText(i.text, 90)]));
   if (!items.length) return fallback;
+  const { ownerFull, addressOwner } = persona();
   const j = await ask(
-    `Tóm tắt NGẮN từng tin nhắn Sam (CEO) đã viết trong Slack, để anh nhớ ra mình đã hỏi gì.
+    `Tóm tắt NGẮN từng tin nhắn ${ownerFull} đã viết trong Slack, để ${addressOwner} nhớ ra mình đã hỏi gì.
 Mỗi tóm tắt: tiếng Việt có dấu, TỐI ĐA 12 từ, giữ đúng ý hỏi/giao việc, KHÔNG thêm thông tin.
 Giữ nguyên mã <@U...> nếu có. Không đoán, không trả lời câu hỏi.
 
@@ -38,23 +41,24 @@ Trả về DUY NHẤT JSON: {"1":"...","2":"..."} (key = số trong ngoặc vuô
   return out;
 }
 
-/** Phân xử lệnh Sam gõ trong #sam-daily-digest khi regex không chắc.
+/** Phân xử lệnh chủ gõ trong digest khi regex không chắc.
  *  Hỏng/không rõ → "read_all" (chốt sổ, KHÔNG nhắn gì ra ngoài) — sai kiểu này chỉ mất 1 lần báo,
- *  còn đoán bừa sang per_item là nhắn nhầm vào thread người khác bằng chính tên Sam. */
-export async function classifyCommand(text: string, maxN: number): Promise<SamCommand> {
+ *  còn đoán bừa sang per_item là nhắn nhầm vào thread người khác bằng chính tên chủ. */
+export async function classifyCommand(text: string, maxN: number): Promise<OwnerCommand> {
+  const { ownerName, ownerFull, addressOwner } = persona();
   const j = await ask(
-    `Sam (CEO) vừa trả lời trong channel tổng hợp, nơi trợ lý vừa liệt kê ${maxN} việc ĐÁNH SỐ 1..${maxN}.
-Xác định anh muốn gì:
+    `${ownerFull} vừa trả lời trong channel tổng hợp, nơi trợ lý vừa liệt kê ${maxN} việc ĐÁNH SỐ 1..${maxN}.
+Xác định ${addressOwner} muốn gì:
 - "ok_all": đồng ý/ừ cho TẤT CẢ, muốn trợ lý ừ hộ vào mọi thread.
 - "per_item": nói riêng cho từng số (vd "số 2 nhắc Tùng giúp anh").
 - "read_all": chỉ báo đã đọc/đã nắm, KHÔNG cần nhắn gì ra ngoài.
 
-Tin nhắn của Sam:
+Tin nhắn của ${ownerName}:
 """${text}"""
 
 Trả về DUY NHẤT JSON:
 {"kind":"ok_all|per_item|read_all","items":[{"n":1,"text":"nội dung sẽ nhắn vào thread số 1"}]}
-- items CHỈ có khi kind="per_item"; n phải trong 1..${maxN}; text là câu sẽ nhắn (giữ nguyên lời Sam, không bịa).
+- items CHỈ có khi kind="per_item"; n phải trong 1..${maxN}; text là câu sẽ nhắn (giữ nguyên lời ${ownerName}, không bịa).
 - Không chắc → {"kind":"read_all"}.`
   );
   const kind = j?.kind;
@@ -75,8 +79,10 @@ export interface AssignmentDetect {
   deadline: string | null;
 }
 
-/** Sam vừa viết một loạt message — cái nào là GIAO VIỆC CÓ HẠN cho người khác?
- *  Chấm theo LÔ (20 message/lượt Haiku): Sam viết ~80 tin/2 ngày, hỏi từng tin là vừa chậm vừa tốn. */
+const BOT_UID = loadConfig().bot.slackUserId;
+
+/** Chủ vừa viết một loạt message — cái nào là GIAO VIỆC CÓ HẠN cho người khác?
+ *  Chấm theo LÔ (20 message/lượt Haiku): chủ viết ~80 tin/2 ngày, hỏi từng tin là vừa chậm vừa tốn. */
 export async function detectAssignments(
   items: { n: number; text: string }[],
   today: string
@@ -84,9 +90,10 @@ export async function detectAssignments(
   const out: Record<number, AssignmentDetect> = {};
   for (let i = 0; i < items.length; i += 20) {
     const chunk = items.slice(i, i + 20);
+    const { ownerFull, addressOwner, botName } = persona();
     const j = await ask(
-      `Hôm nay: ${today}. Dưới đây là các tin nhắn Slack do Sam (CEO Avada) viết. Với TỪNG tin, xác định
-đó có phải anh GIAO VIỆC cho một người CỤ THỂ hay không.
+      `Hôm nay: ${today}. Dưới đây là các tin nhắn Slack do ${ownerFull} viết. Với TỪNG tin, xác định
+đó có phải ${addressOwner} GIAO VIỆC cho một người CỤ THỂ hay không.
 
 Tính là giao việc khi có CẢ HAI:
 (a) yêu cầu làm một việc cụ thể (làm, gửi, check, fix, handle, chuẩn bị, chốt, liên hệ…);
@@ -94,7 +101,7 @@ Tính là giao việc khi có CẢ HAI:
 Thời hạn KHÔNG bắt buộc: có thì ghi vào "deadline", không có thì để null.
 
 KHÔNG tính: hỏi thăm/bàn luận/chia sẻ link, thông báo chung, cảm ơn, tự nhắc mình,
-việc giao cho trợ lý <@U0B7DNBLD8R> (elon), hoặc câu chỉ trả lời/đồng ý ("ok", "đúng rồi").
+việc giao cho trợ lý <@${BOT_UID}> (${botName}), hoặc câu chỉ trả lời/đồng ý ("ok", "đúng rồi").
 
 ${chunk.map((c) => `[${c.n}] ${c.text}`).join("\n")}
 
@@ -119,19 +126,20 @@ Không tin nào là giao việc → {}.`
   return out;
 }
 
-const NUDGE_FALLBACK = (content: string) => `Việc "${content}" tới đâu rồi em?`;
+const NUDGE_FALLBACK = (content: string) => `Việc "${content}" tới đâu rồi ${persona().addressTeam}?`;
 
-/** Soạn câu nhắc THEO GIỌNG SAM — câu này sẽ được gửi bằng chính tài khoản Sam (xoxp). */
+/** Soạn câu nhắc THEO GIỌNG CHỦ — câu này sẽ được gửi bằng chính tài khoản chủ (xoxp). */
 export async function draftNudge(content: string, who: string, deadline: string | null): Promise<string> {
+  const { ownerName, ownerFull, addressOwner, addressTeam } = persona();
   const r = await runClaude(
-    `Viết MỘT câu nhắc việc bằng tiếng Việt, đóng vai Sam (CEO Avada) nhắn cho nhân viên trong Slack.
+    `Viết MỘT câu nhắc việc bằng tiếng Việt, đóng vai ${ownerFull} nhắn cho nhân viên trong Slack.
 
 Việc: ${content}
 Tên người nhận: ${who || "(không rõ — đừng gọi tên)"}
 Hạn: ${deadline ?? "không có"}
-Bối cảnh: anh giao hôm qua, tới giờ chưa thấy hồi âm.
+Bối cảnh: ${addressOwner} giao hôm qua, tới giờ chưa thấy hồi âm.
 
-Giọng Sam: ngắn, thẳng, đời thường, xưng "anh", gọi người kia là "em". KHÔNG emoji, KHÔNG khách sáo,
+Giọng ${ownerName}: ngắn, thẳng, đời thường, xưng "${addressOwner}", gọi người kia là "${addressTeam}". KHÔNG emoji, KHÔNG khách sáo,
 KHÔNG trách móc, KHÔNG giải thích. Chỉ hỏi tiến độ. Tối đa 15 từ.
 Nếu biết tên thì mở đầu bằng "<Tên> ơi,".
 

@@ -2,3 +2,5 @@ data/
 *.log
 *.err
 node_modules/
+config/bot.jsonc
+.env

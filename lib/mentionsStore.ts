@@ -1,16 +1,18 @@
-// Lưu trạng thái watch mention/reply @Sam vào data/mentions.json (gitignored).
+// Lưu trạng thái watch mention/reply chủ vào data/mentions.json (gitignored).
 // Tách riêng khỏi lib/store.ts (tasks FOLLOW_UP/REMIND_ME) — namespace khác, không đụng nhau.
 //
-// v2 (2026-09-12): gom theo THREAD thay vì list phẳng, vì format Sam chốt là "Sam: <câu hỏi>" rồi
+// v2 (2026-09-12): gom theo THREAD thay vì list phẳng, vì format dòng chủ rồi
 // mới tới người trả lời — tức đơn vị hiển thị là thread, không phải từng message. Thêm `lastDigest`
-// (map số thứ tự → thread) để giải lệnh "1. ok" Sam gõ trong #sam-daily-digest.
+// (map số thứ tự → thread) để giải lệnh "1. ok" chủ gõ trong digest.
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs";
 import { dirname } from "path";
+import { loadConfig } from "./config.ts";
 
 const DATA_PATH =
+  process.env.BOT_MENTIONS_PATH ||
   process.env.ELON_MENTIONS_PATH ||
-  `${process.env.HOME}/Desktop/sources/ceo-brain/tools/slack-elon-bot/data/mentions.json`;
+  `${loadConfig().paths.dataDir}/mentions.json`;
 
 export interface ChannelWideItem {
   channel: string;
@@ -23,8 +25,8 @@ export interface ChannelWideItem {
   kind: "mention" | "reply";
 }
 
-/** Thread đang theo dõi. Root = message Sam viết (kind "reply"), hoặc chính message mention
- *  Sam của người khác (kind "mention" — khi đó rootText là nội dung mention). */
+/** Thread đang theo dõi. Root = message chủ viết (kind "reply"), hoặc chính message mention
+ *  chủ của người khác (kind "mention" — khi đó rootText là nội dung mention). */
 export interface WatchedThread {
   channel: string;
   channelName: string;
@@ -35,7 +37,7 @@ export interface WatchedThread {
   lastActivityMs: number; // để prune TTL — đếm từ hoạt động CUỐI, thread còn sống thì còn theo dõi
 }
 
-/** 1 item trong digest vừa gửi — số `n` là thứ Sam dùng để trả lời ("2. done"). */
+/** 1 item trong digest vừa gửi — số `n` là thứ chủ dùng để trả lời ("2. done"). */
 export interface DigestItem {
   n: number;
   channel: string;
@@ -46,12 +48,12 @@ export interface DigestItem {
 export interface MentionsState {
   version: number;
   seeded?: boolean; // first-run guard, giống lib/store.ts — chặn burst lịch sử lúc deploy
-  lastMentionTs: string; // ts message-mention-Sam mới nhất đã xử lý
-  lastOwnMsgTs: string; // ts message Sam viết mới nhất đã dùng để dò root cần theo dõi
+  lastMentionTs: string; // ts message-mention-chủ mới nhất đã xử lý
+  lastOwnMsgTs: string; // ts message chủ viết mới nhất đã dùng để dò root cần theo dõi
   threads: WatchedThread[];
   channelWideBuffer: ChannelWideItem[]; // gom <!channel> broadcast, flush 1 lần/ngày ở digest 08:45
   lastDigest: { ts: string; items: DigestItem[] } | null; // digest gần nhất — để map lệnh theo số
-  lastInboxTs: string; // ts lệnh Sam mới nhất đã xử lý trong #sam-daily-digest
+  lastInboxTs: string; // ts lệnh chủ mới nhất đã xử lý trong digest
 }
 
 const EMPTY: MentionsState = {
@@ -92,11 +94,11 @@ export function save(s: MentionsState): void {
 }
 
 /** Thread im 24h → thôi theo dõi (chặn state + số lượt gọi conversations.replies phình vô hạn).
- *  Đếm từ hoạt động cuối chứ không từ ts gốc: Sam reply vào thread = "lặp lại loop", thread đó
+ *  Đếm từ hoạt động cuối chứ không từ ts gốc: chủ reply vào thread = "lặp lại loop", thread đó
  *  còn sống thì phải còn theo dõi. */
 export const ROOT_TTL_MS = 24 * 3600_000;
 /** Trần cứng: mỗi thread = 1 call conversations.replies mỗi nhịp 30'. Đo thật 2026-09-12: 2 ngày
- *  tin của Sam đẻ ra 80 thread — không chặn thì một tuần bận là chạm rate limit. Giữ thread hoạt
+ *  tin của chủ đẻ ra 80 thread — không chặn thì một tuần bận là chạm rate limit. Giữ thread hoạt
  *  động gần nhất. */
 export const MAX_THREADS = 120;
 export function pruneThreads(threads: WatchedThread[], nowMs: number): WatchedThread[] {

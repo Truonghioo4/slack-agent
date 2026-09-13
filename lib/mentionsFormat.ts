@@ -1,7 +1,9 @@
-// Helper THUẦN cho luồng mention/reply @Sam (không I/O, không LLM → test bằng `bun test`):
-//   - render digest gom theo thread + ĐÁNH SỐ (số là thứ Sam dùng để trả lời "1. ok")
-//   - đọc lệnh Sam trả lời trong #sam-daily-digest (ok all / bullet theo số / đã đọc hết)
+// Helper THUẦN cho luồng mention/reply chủ (không I/O, không LLM → test bằng `bun test`):
+//   - render digest gom theo thread + ĐÁNH SỐ (số là thứ chủ dùng để trả lời "1. ok")
+//   - đọc lệnh chủ trả lời trong digest (ok all / bullet theo số / đã đọc hết)
 //   - chọn câu ack khi "ok all" (deterministic theo seed → test được, vẫn đa dạng giữa các thread)
+
+import { persona } from "./persona.ts";
 
 export interface RenderReply {
   who: string;
@@ -10,7 +12,7 @@ export interface RenderReply {
 
 export interface RenderGroup {
   n: number;
-  samLine: string | null; // tóm tắt câu Sam đã viết; null = mention lẻ (không nằm trong thread của Sam)
+  ownerLine: string | null; // tóm tắt câu chủ đã viết; null = mention lẻ (không nằm trong thread của chủ)
   channelName: string;
   replies: RenderReply[];
   permalink: string;
@@ -27,10 +29,11 @@ export const DIGEST_FOOTER =
 
 /** Format Sam chốt 2026-09-12: mỗi item = 1 số; 1 người trả lời → 1 dòng, nhiều người → gạch đầu dòng. */
 export function renderDigest(groups: RenderGroup[]): string {
+  const { ownerName, addressOwner } = persona();
   const blocks = groups.map((g) => {
-    const head = g.samLine
-      ? `*${g.n}.* Sam: ${g.samLine}`
-      : `*${g.n}.* _#${g.channelName}_ — mention anh`;
+    const head = g.ownerLine
+      ? `*${g.n}.* ${ownerName}: ${g.ownerLine}`
+      : `*${g.n}.* _#${g.channelName}_ — mention ${addressOwner}`;
     const body =
       g.replies.length === 1
         ? [`     ${g.replies[0].who}: ${g.replies[0].text}`]
@@ -40,7 +43,7 @@ export function renderDigest(groups: RenderGroup[]): string {
   return `👋 *Mention/reply mới* (${groups.length})\n\n${blocks.join("\n\n")}\n\n${DIGEST_FOOTER}`;
 }
 
-// ---- Lệnh Sam trả lời trong #sam-daily-digest ----
+// ---- Lệnh chủ trả lời trong digest ----
 
 export const ACK_PHRASES = ["ok", "ok e", "ok ae", "ok nhé", "👍", "🫰", "🤝", "💪", "👏"];
 
@@ -51,14 +54,14 @@ export function ackPhrase(seed: string): string {
   return ACK_PHRASES[h % ACK_PHRASES.length];
 }
 
-export interface SamCommandItem {
+export interface OwnerCommandItem {
   n: number;
   text: string;
 }
 
-export interface SamCommand {
+export interface OwnerCommand {
   kind: "ok_all" | "read_all" | "per_item" | "unknown";
-  items?: SamCommandItem[];
+  items?: OwnerCommandItem[];
 }
 
 // \b không dùng được ở đây: "cả" kết thúc bằng ký tự có dấu, không phải \w ASCII → \b không khớp.
@@ -67,9 +70,9 @@ const READ_ALL =
   /^(ok|oke|okie|oki|👍|đọc hết|doc het|đã đọc|da doc|nắm rồi|nam roi|biết rồi|biet roi|xong|no|skip|bỏ qua|bo qua)([\s.!]*(rồi|roi|hết|het|nhé|nhe))*[\s.!]*$/i;
 const BULLET = /^\s*(?:(\d{1,2})\s*[.):]|[-•*])\s*(.+?)\s*$/;
 
-/** Đọc lệnh của Sam. Trả "unknown" khi không chắc → caller hỏi Haiku (không đoán bừa: đoán sai
- *  nghĩa là nhắn nhầm vào thread người khác bằng chính tên Sam). */
-export function parseSamCommand(text: string, maxN: number): SamCommand {
+/** Đọc lệnh của chủ. Trả "unknown" khi không chắc → caller hỏi Haiku (không đoán bừa: đoán sai
+ *  nghĩa là nhắn nhầm vào thread người khác bằng chính tên chủ). */
+export function parseOwnerCommand(text: string, maxN: number): OwnerCommand {
   const raw = text.trim();
   if (!raw) return { kind: "unknown" };
   if (OK_ALL.test(raw)) return { kind: "ok_all" };
@@ -77,7 +80,7 @@ export function parseSamCommand(text: string, maxN: number): SamCommand {
   const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
   const bullets = lines.map((l) => l.match(BULLET)).filter(Boolean) as RegExpMatchArray[];
   if (bullets.length && bullets.length === lines.length) {
-    const items: SamCommandItem[] = [];
+    const items: OwnerCommandItem[] = [];
     let auto = 0;
     for (const b of bullets) {
       const n = b[1] ? Number(b[1]) : ++auto;

@@ -1,5 +1,5 @@
 {
-  "name": "slack-elon-bot",
+  "name": "slack-bot-assistant",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "checklist": "bun run runner.ts checklist",
     "scan": "bun run runner.ts scan",
     "seed": "bun run runner.ts seed",
+    "setup": "bun run scripts/setup.ts",
     "test": "bun test"
   },
   "dependencies": {

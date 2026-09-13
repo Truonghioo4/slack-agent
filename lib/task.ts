@@ -1,6 +1,6 @@
 // Builder dùng chung cho cả poll (runner.ts) lẫn real-time daemon (daemon.ts).
 
-import { userName, ELON_UID, SAM_UID, type SearchMatch } from "./slack.ts";
+import { userName, BOT_UID, OWNER_UID, type SearchMatch } from "./slack.ts";
 import { deadlineToMs, deadlineLabel, plus2WorkingDays } from "./parse.ts";
 import type { Route } from "./route.ts";
 import type { Task, Lane } from "./store.ts";
@@ -41,26 +41,26 @@ export function baseRecord(
   };
 }
 
-/** Thay <@id> assignee bằng @Tên, bỏ token @elon còn sót. */
+/** Thay <@id> assignee bằng @Tên, bỏ token bot còn sót. */
 export function cleanContent(raw: string, assignees: { id: string; name: string }[]): string {
   let c = raw;
   for (const a of assignees) c = c.replace(new RegExp(`<@${a.id}>`, "g"), `@${a.name}`);
   return c
-    .replace(new RegExp(`<@${ELON_UID}>`, "g"), "")
+    .replace(new RegExp(`<@${BOT_UID}>`, "g"), "")
     .replace(/<@U[A-Z0-9]+>/g, "")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{2,}/g, "\n")
     .trim();
 }
 
-/** Resolve assignee ids trong text (bỏ elon & Sam) → [{id,name}]. REMIND_ME → []. */
+/** Resolve assignee ids trong text (bỏ bot & chủ) → [{id,name}]. REMIND_ME → []. */
 export async function resolveAssignees(
   text: string,
   lane: Lane
 ): Promise<{ id: string; name: string }[]> {
   if (lane === "REMIND_ME") return [];
   const ids = [...new Set(
-    [...text.matchAll(/<@(U[A-Z0-9]+)>/g)].map((x) => x[1]).filter((u) => u !== ELON_UID && u !== SAM_UID)
+    [...text.matchAll(/<@(U[A-Z0-9]+)>/g)].map((x) => x[1]).filter((u) => u !== BOT_UID && u !== OWNER_UID)
   )];
   const out: { id: string; name: string }[] = [];
   for (const uid of ids) out.push({ id: uid, name: await userName(uid) });

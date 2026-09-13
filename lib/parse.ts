@@ -1,7 +1,9 @@
 // Helper thuần (không I/O, dễ test): deadline math + mốc nhắc.
 // Việc HIỂU nội dung mention do LLM (lib/route.ts) lo, không dùng regex nữa.
 
-export const ELON_UID = "U0B7DNBLD8R";
+import { loadConfig } from "./config.ts";
+
+export const BOT_UID = loadConfig().bot.slackUserId;
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -77,21 +79,28 @@ export function extractJson(s: string): any | null {
   return null;
 }
 
-// ---- Giờ hành chính (Sam chốt 2026-09-12: T2–T6, 08:30–17:30, Asia/Ho_Chi_Minh) ----
-// pm2 set TZ=Asia/Ho_Chi_Minh nên giờ local của process đã là ICT.
+// ---- Giờ hành chính từ config.schedule ----
+// Timezone do daemon thiết lập.
 
-export const BH_START_MIN = 8 * 60 + 30;
-export const BH_END_MIN = 17 * 60 + 30;
+const schedule = loadConfig().schedule;
+
+function timeToMinutes(time: string): number {
+  const [hours, minutes] = time.split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+export const BH_START_MIN = timeToMinutes(schedule.businessStart);
+export const BH_END_MIN = timeToMinutes(schedule.businessEnd);
 
 /** true nếu thời điểm ms rơi trong giờ hành chính — dùng để KHÔNG nhắn nhắc lúc 2h sáng. */
 export function inBusinessHours(ms: number): boolean {
   const d = new Date(ms);
   const wd = d.getDay(); // 0=CN, 6=T7
-  if (wd === 0 || wd === 6) return false;
+  if (!schedule.businessDays.includes(wd)) return false;
   const mins = d.getHours() * 60 + d.getMinutes();
   return mins >= BH_START_MIN && mins <= BH_END_MIN;
 }
 
-/** Mốc im lặng trước khi nhắc: 24 GIỜ ĐỒNG HỒ kể từ lúc Sam giao (không phải 24 giờ làm việc).
+/** Mốc im lặng từ config.schedule trước khi nhắc, tính theo GIỜ ĐỒNG HỒ kể từ lúc được giao.
  *  Đến hạn mà ngoài giờ hành chính thì `inBusinessHours` giữ lại, nhịp chạy đầu giờ sau sẽ gửi. */
-export const NUDGE_AFTER_MS = 24 * 3600_000;
+export const NUDGE_AFTER_MS = schedule.nudgeAfterHours * 3600_000;

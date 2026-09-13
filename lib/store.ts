@@ -2,10 +2,12 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync, rmSync } from "fs";
 import { dirname } from "path";
+import { loadConfig } from "./config.ts";
 
 const DATA_PATH =
+  process.env.BOT_TASKS_PATH ||
   process.env.ELON_TASKS_PATH ||
-  `${process.env.HOME}/Desktop/sources/ceo-brain/tools/slack-elon-bot/data/tasks.json`;
+  `${loadConfig().paths.dataDir}/tasks.json`;
 const INBOX_PATH = DATA_PATH.replace(/tasks\.json$/, "inbox.jsonl");
 
 export type Lane = "FOLLOW_UP" | "REMIND_ME" | "ACTION_NOW" | "QUESTION" | "IGNORE";
@@ -14,7 +16,7 @@ export interface Task {
   id: string; // `${channel}:${ts}`
   channel: string;
   ts: string;
-  threadTs?: string; // thread gốc nếu mention là REPLY (≠ ts). Sam react/đóng thường nhắm message GỐC.
+  threadTs?: string; // thread gốc nếu mention là REPLY (≠ ts). Chủ react/đóng thường nhắm message GỐC.
   permalink: string;
   lane: Lane;
   content: string;
@@ -23,8 +25,8 @@ export interface Task {
   deadlineMs: number;
   deadlineLabel: string;
   deadlineConfidence: "explicit" | "inferred" | "none";
-  needsDeadline: boolean; // chờ Sam trả lời hạn (tạm chưa nhắc mốc)
-  deadlineAskedAt?: number; // epoch ms lúc elon hỏi hạn (đếm 6h → default +2 ngày)
+  needsDeadline: boolean; // chờ chủ trả lời hạn (tạm chưa nhắc mốc)
+  deadlineAskedAt?: number; // epoch ms lúc bot hỏi hạn (đếm 6h → default +2 ngày)
   deadlineReplyChecked?: string; // ts reply cuối đã thử parse hạn (tránh parse lại)
   modelOverride?: "opus";
   remindersSent: string[]; // "80" | "100" | "120"
@@ -99,8 +101,8 @@ export function knownIds(): Set<string> {
 export const CLOSE_MARKER = "thread-done-realtime";
 
 /** MỌI task đang mở thuộc cùng 1 thread — kể cả task sinh ra từ chính REPLY trong thread đó.
- *  Có hàm này vì `findOpenTask(channel:threadTs)` chỉ khớp task tạo từ message GỐC: Sam mention
- *  @elon giữa thread thì task mang ts của reply, nên "done @elon" sau đó không tìm thấy task nào
+ *  Có hàm này vì `findOpenTask(channel:threadTs)` chỉ khớp task tạo từ message GỐC: chủ mention
+ *  bot giữa thread thì task mang ts của reply, nên "done" sau đó không tìm thấy task nào
  *  → task treo mãi và digest nhắc hoài (case #sam-daily-digest 2026-08-12). */
 export function findOpenTasksInThread(channel: string, threadTs: string): Task[] {
   const inThread = (t: Task) => t.channel === channel && (t.threadTs === threadTs || t.ts === threadTs);

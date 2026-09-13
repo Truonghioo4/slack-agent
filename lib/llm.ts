@@ -2,10 +2,11 @@
 // Dùng alias model (haiku|sonnet|opus) => TỰ động lấy bản mới nhất của mỗi tier.
 
 import { spawn } from "child_process";
+import { loadConfig } from "./config.ts";
 
-const CLAUDE_BIN = process.env.CLAUDE_BIN || `${process.env.HOME}/.local/bin/claude`;
-const CEO_BRAIN_DIR =
-  process.env.CEO_BRAIN_DIR || `${process.env.HOME}/Desktop/sources/ceo-brain`;
+const config = loadConfig();
+const CLAUDE_BIN = config.paths.claudeBin;
+const CEO_BRAIN_DIR = config.paths.workDir;
 
 export type Tier = "haiku" | "sonnet" | "opus";
 
@@ -16,7 +17,7 @@ export interface ClaudeResult {
 }
 
 // Chặn tool cho mọi lượt chạy không cần tool (router, parse deadline) và BẮT BUỘC cho
-// input đến từ NGƯỜI KHÁC Sam. Phải có cả Grep/Glob — hai tool đó đọc được nội dung file,
+// input đến từ NGƯỜI KHÁC với chủ. Phải có cả Grep/Glob — hai tool đó đọc được nội dung file,
 // tức đọc được `private/` (lương, API key). Task cũng chặn: subagent mang tool riêng của nó.
 // (Không có "SlashCommand" — CLI báo "matches no known tool", chỉ tổ gây warning mỗi lượt chạy.)
 const NO_TOOLS = "Bash,BashOutput,KillShell,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task";

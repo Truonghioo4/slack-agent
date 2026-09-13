@@ -1,34 +1,34 @@
 #!/usr/bin/env bun
-// elon follow-up bot (Stage 1 — poll ≤30', mọi giao tiếp elon→Sam qua DM).
-//   heartbeat  : scan mention @elon MỚI → Haiku phân luồng → xử lý; nhắc mốc 80/100/120%; giải quyết deadline
+// Bot follow-up (Stage 1 — poll ≤30', mọi giao tiếp bot→chủ qua DM).
+//   heartbeat  : scan mention bot MỚI → Haiku phân luồng → xử lý; nhắc mốc 80/100/120%; giải quyết deadline
 //   digest     : 08:45 — digest follow-up đang mở + flush channel-wide (<!channel>) gom trong ngày
 //   checklist  : 18:00 — checklist ngắn + link
-//   mentions   : mỗi 30' — mention @Sam / reply message của Sam do người khác viết → gom theo thread,
+//   mentions   : mỗi 30' — mention chủ / reply message của chủ do người khác viết → gom theo thread,
 //                đánh số, báo ngay; riêng broadcast <!channel> gom vào digest 08:45 (1 lần/ngày)
-//   inbox      : mỗi 5' — đọc lệnh Sam trả lời trong #sam-daily-digest ("ok all" / bullet theo số /
+//   inbox      : mỗi 5' — đọc lệnh chủ trả lời trong digest ("ok all" / bullet theo số /
 //                "đọc hết rồi") rồi nhắn vào từng thread AS SAM (xoxp)
-//   nudge      : giờ hành chính — việc Sam giao kèm hạn mà 24h chưa ai hồi âm → nhắc nhẹ AS SAM
+//   nudge      : giờ hành chính — việc chủ giao kèm hạn mà 24h chưa ai hồi âm → nhắc nhẹ AS OWNER
 //   scan       : dry-run (chỉ phân luồng + in, KHÔNG execute/ack/save)
 //
 // 5 luồng: FOLLOW_UP / REMIND_ME (track+nhắc) · ACTION_NOW / QUESTION (execute 1 lần) · IGNORE.
 
 import {
-  searchElonMentions,
-  searchSamMentions,
-  searchSamOwnMessages,
+  searchBotMentions,
+  searchOwnerMentions,
+  searchOwnerMessages,
   threadUpdate,
   anyOtherMessageAfter,
-  samCommands,
-  postThreadAsSam,
-  samReacted,
-  samThreadReplies,
+  ownerCommands,
+  postThreadAsOwner,
+  ownerReacted,
+  ownerThreadReplies,
   isDoneReply,
   getPermalink,
   userName,
-  postToSam,
-  SAM_UID,
-  ELON_UID,
-  SAM_CHANNEL,
+  postToOwner,
+  OWNER_UID,
+  BOT_UID,
+  DIGEST_CHANNEL,
 } from "./lib/slack.ts";
 import { routeMention, parseDeadlineReply, executeMention, EXEC_TIMEOUT_MIN } from "./lib/route.ts";
 import { thresholds, deadlineToMs, deadlineLabel, inBusinessHours, NUDGE_AFTER_MS } from "./lib/parse.ts";
@@ -51,17 +51,23 @@ import {
 } from "./lib/assignmentsStore.ts";
 import {
   renderDigest,
-  parseSamCommand,
+  parseOwnerCommand,
   ackPhrase,
   shortText,
   pickAssignee,
   type RenderGroup,
 } from "./lib/mentionsFormat.ts";
-import { summarizeSamLines, classifyCommand, detectAssignments, draftNudge } from "./lib/replyIntent.ts";
+import { summarizeOwnerLines, classifyCommand, detectAssignments, draftNudge } from "./lib/replyIntent.ts";
+import { assertConfigured, loadConfig } from "./lib/config.ts";
+import { persona } from "./lib/persona.ts";
 
 const NOW = Date.now();
 const SIX_H = 6 * 3600_000;
 const cmd = process.argv[2] || "heartbeat";
+const config = loadConfig();
+assertConfigured(config);
+const { ownerName, botName, addressOwner, selfRef } = persona();
+const workspaceDomain = config.workspace.domain;
 
 function log(msg: string) {
   console.log(`[${new Date().toISOString()}] ${msg}`);
@@ -77,7 +83,7 @@ function humanLeft(deadlineMs: number): string {
 }
 
 function assigneeStr(t: Task): string {
-  if (t.lane === "REMIND_ME") return "anh (Sam)";
+  if (t.lane === "REMIND_ME") return `${addressOwner} (${ownerName})`;
   if (!t.assignees.length) return "(chưa giao ai)";
   return t.assignees.map((a) => `@${a.name}`).join(", ");
 }
@@ -86,7 +92,7 @@ function assigneeStr(t: Task): string {
 function deepLink(t: Task): string {
   return t.permalink && t.permalink.startsWith("http")
     ? t.permalink
-    : `https://avadaio.slack.com/archives/${t.channel}/p${t.ts.replace(".", "")}`;
+    : `https://${workspaceDomain}/archives/${t.channel}/p${t.ts.replace(".", "")}`;
 }
 
 /** "YYYY-MM-DD (T2)" — mốc hôm nay cho Haiku suy deadline tương đối. */
@@ -99,9 +105,9 @@ function todayStr(): string {
 
 // ==================== SCAN + PHÂN LUỒNG ====================
 async function scan(s: Store, dry = false): Promise<void> {
-  const matches = await searchElonMentions();
+  const matches = await searchBotMentions();
   for (const m of matches) {
-    if (m.user !== SAM_UID) continue; // chỉ Sam mention mới xử lý
+    if (m.user !== OWNER_UID) continue; // chỉ chủ mention mới xử lý
     const id = `${m.channelId}:${m.ts}`;
     if (s.tasks[id]) continue; // đã xử lý
 
@@ -111,7 +117,7 @@ async function scan(s: Store, dry = false): Promise<void> {
       log(`route FAIL: ${m.text.slice(0, 60)}`);
       if (dry) continue;
       const permalink = m.permalink || (await getPermalink(m.channelId, m.ts));
-      await postToSam(`⚠️ elon chưa phân loại được mention này — anh xem giúp: <${permalink}|Mở>`);
+      await postToOwner(`⚠️ ${botName} chưa phân loại được mention này — ${addressOwner} xem giúp: <${permalink}|Mở>`);
       s.tasks[id] = baseRecord(id, m.channelId, m.ts, createdMs, "IGNORE", permalink, "route-error");
       continue;
     }
@@ -138,7 +144,7 @@ async function scan(s: Store, dry = false): Promise<void> {
         : route.lane === "QUESTION"
           ? "💬 *Trả lời*"
           : "⚙️ *Đã xử lý*";
-      await postToSam(`${head} (${tier}) — <${permalink}|nguồn>\n\n${result.text}`);
+      await postToOwner(`${head} (${tier}) — <${permalink}|nguồn>\n\n${result.text}`);
       if (result.timedOut) log(`  TIMEOUT ${tier} sau ${EXEC_TIMEOUT_MIN} phút, đã báo Sam`);
       const rec = baseRecord(id, m.channelId, m.ts, createdMs, route.lane, permalink, "executed");
       rec.content = route.content;
@@ -147,10 +153,10 @@ async function scan(s: Store, dry = false): Promise<void> {
     }
 
     // ---- #sam-daily-digest: KHÔNG track ----
-    // Đây là kênh elon BÁO CÁO cho Sam, nên track ở đây là tự nhìn thấy mình: Sam gõ luật/hướng dẫn
-    // kèm @elon → đẻ task không hạn → digest 08:45 + checklist 18:00 lôi ra lại mỗi ngày, không bao
+    // Đây là kênh bot BÁO CÁO cho chủ, nên track ở đây là tự nhìn thấy mình: chủ gõ luật/hướng dẫn
+    // kèm mention bot → đẻ task không hạn → digest 08:45 + checklist 18:00 lôi ra lại mỗi ngày, không bao
     // giờ đóng (Sam báo loop 2026-09-12). Lane ACTION_NOW/QUESTION ở trên vẫn chạy vì chỉ chạy 1 lần.
-    if (m.channelId === SAM_CHANNEL) {
+    if (m.channelId === DIGEST_CHANNEL) {
       log(`  bỏ track (#sam-daily-digest, chống loop): ${route.content.slice(0, 50)}`);
       if (!dry)
         s.tasks[id] = baseRecord(id, m.channelId, m.ts, createdMs, "IGNORE", permalink, "no-track-in-sam-channel");
@@ -171,21 +177,21 @@ async function scan(s: Store, dry = false): Promise<void> {
 async function sendAck(t: Task) {
   const link = `<${t.permalink}|Mở thread>`;
   if (t.needsDeadline) {
-    await postToSam(
+    await postToOwner(
       `📌 *Đã ghi nhận việc cần theo dõi* — nhưng chưa rõ **deadline**:\n` +
         `• Việc: ${t.content}\n` +
         `• Giao: ${assigneeStr(t)}\n` +
         `• ${link}\n` +
-        `<@${SAM_UID}> anh reply deadline ngay trong thread gốc giúp em. Sau 6h không có → em tạm dùng mặc định *+2 ngày (${t.deadlineLabel})*. Huỷ: react ❌ lên message gốc.`
+        `<@${OWNER_UID}> ${addressOwner} reply deadline ngay trong thread gốc giúp ${selfRef}. Sau 6h không có → ${selfRef} tạm dùng mặc định *+2 ngày (${t.deadlineLabel})*. Huỷ: react ❌ lên message gốc.`
     );
   } else {
-    await postToSam(
-      `📌 *Đã theo dõi* ${t.lane === "REMIND_ME" ? "(nhắc anh)" : ""}\n` +
+    await postToOwner(
+      `📌 *Đã theo dõi* ${t.lane === "REMIND_ME" ? `(nhắc ${addressOwner})` : ""}\n` +
         `• Việc: ${t.content}\n` +
         `• Giao: ${assigneeStr(t)}\n` +
-        `• Deadline: ${t.deadlineLabel}${t.deadlineConfidence === "inferred" ? " (em suy ra)" : ""}\n` +
+        `• Deadline: ${t.deadlineLabel}${t.deadlineConfidence === "inferred" ? ` (${selfRef} suy ra)` : ""}\n` +
         `• ${link}\n` +
-        `Sai thì anh react ❌ hoặc reply "done/xong" (kèm @elon) trong thread.`
+        `Sai thì ${addressOwner} react ❌ hoặc reply "done/xong" (kèm @${botName}) trong thread.`
     );
   }
 }
@@ -217,17 +223,17 @@ async function heartbeat() {
   await scan(s); // lưới an toàn cho mention daemon bỏ sót
 
   for (const t of openTasks(s)) {
-    // Đọc thread GỐC (t.threadTs) khi mention là reply: Sam thường react ✅ / gõ "done" ở
+    // Đọc thread GỐC (t.threadTs) khi mention là reply: chủ thường react ✅ / gõ "done" ở
     // message gốc chứ không phải đúng cái reply đã sinh ra task. Chỉ tính reply SAU khi task
     // được tạo — reply cũ hơn không thể là lệnh đóng việc chưa giao.
     const root = t.threadTs ?? t.ts;
-    const replies = (await samThreadReplies(t.channel, root)).filter(
+    const replies = (await ownerThreadReplies(t.channel, root)).filter(
       (r) => parseFloat(r.ts) > parseFloat(t.ts)
     );
 
     // 1. đóng task?
     const reacted =
-      (await samReacted(t.channel, t.ts)) || (root !== t.ts && (await samReacted(t.channel, root)));
+      (await ownerReacted(t.channel, t.ts)) || (root !== t.ts && (await ownerReacted(t.channel, root)));
     if (reacted || replies.some((r) => isDoneReply(r.text))) {
       t.status = "done";
       t.doneReason = reacted ? "reaction" : "thread-comment";
@@ -259,7 +265,7 @@ async function heartbeat() {
   log(`heartbeat xong — ${openTasks(s).length} task mở`);
 }
 
-/** Trả true nếu deadline đã được chốt (Sam trả lời hoặc hết 6h). */
+/** Trả true nếu deadline đã được chốt (chủ trả lời hoặc hết 6h). */
 async function resolveDeadline(t: Task, replies: { ts: string; text: string }[]): Promise<boolean> {
   const candidate = [...replies].reverse().find((r) => !isDoneReply(r.text));
   if (candidate && candidate.ts !== t.deadlineReplyChecked) {
@@ -271,14 +277,14 @@ async function resolveDeadline(t: Task, replies: { ts: string; text: string }[])
       t.deadlineLabel = deadlineLabel(ms);
       t.deadlineConfidence = "explicit";
       t.needsDeadline = false;
-      await postToSam(`✅ Đã cập nhật deadline: *${t.deadlineLabel}* — ${t.content}`);
+      await postToOwner(`✅ Đã cập nhật deadline: *${t.deadlineLabel}* — ${t.content}`);
       return true;
     }
   }
   if (NOW - (t.deadlineAskedAt ?? t.createdMs) >= SIX_H) {
     t.needsDeadline = false; // chốt mặc định +2 ngày (deadlineMs đã set sẵn)
-    await postToSam(
-      `⏳ Không thấy anh phản hồi hạn — em dùng mặc định *+2 ngày (${t.deadlineLabel})* cho: ${t.content}`
+    await postToOwner(
+      `⏳ Không thấy ${addressOwner} phản hồi hạn — ${selfRef} dùng mặc định *+2 ngày (${t.deadlineLabel})* cho: ${t.content}`
     );
     return true;
   }
@@ -293,9 +299,9 @@ async function sendReminder(t: Task, stage: string) {
   else if (stage === "100") head = `🔔 *Đến hạn*`;
   else {
     head = `🚨 *QUÁ HẠN* (${humanLeft(t.deadlineMs)})`;
-    tail = `\n<@${SAM_UID}> việc này quá hạn — anh follow-up trực tiếp nhé.`;
+    tail = `\n<@${OWNER_UID}> việc này quá hạn — ${addressOwner} follow-up trực tiếp nhé.`;
   }
-  await postToSam(
+  await postToOwner(
     `${head}\n• Việc: ${t.content}\n• Giao: ${assigneeStr(t)}\n• Deadline: ${t.deadlineLabel}\n• ${link}${tail}`
   );
   log(`→ reminder P${stage}: ${t.content.slice(0, 50)}`);
@@ -303,11 +309,11 @@ async function sendReminder(t: Task, stage: string) {
 
 // ==================== MENTIONS/REPLIES WATCH (mỗi 30') ====================
 // "fu tất cả message mention anh, hoặc reply lại message của a" (Sam 2026-09-12) + luật bổ sung
-// cùng ngày: gom THEO THREAD và ĐÁNH SỐ — "Sam: <câu hỏi>" rồi mới tới người trả lời (1 người thì
-// 1 dòng, nhiều người thì gạch đầu dòng). Sam reply thẳng vào thread nào thì thread đó CHỐT SỔ:
+// cùng ngày: gom THEO THREAD và ĐÁNH SỐ — dòng chủ rồi mới tới người trả lời (1 người thì
+// 1 dòng, nhiều người thì gạch đầu dòng). Chủ reply thẳng vào thread nào thì thread đó CHỐT SỔ:
 // phần cũ coi như đã đọc, chỉ gom tiếp những gì nói SAU câu anh vừa nói, rồi lặp lại vòng đó.
-// Khác heartbeat (mention @elon do chính Sam viết, có deadline, track task) — đây là mention/reply
-// @Sam do NGƯỜI KHÁC viết: chỉ báo, không nhắc mốc. State riêng: data/mentions.json.
+// Khác heartbeat (mention bot do chính chủ viết, có deadline, track task) — đây là mention/reply
+// chủ do NGƯỜI KHÁC viết: chỉ báo, không nhắc mốc. State riêng: data/mentions.json.
 const MENTIONS_LOOKBACK_DAYS = 2; // giới hạn search.messages — bound cost; thread tự prune riêng ở 24h
 
 interface PendingGroup {
@@ -324,14 +330,14 @@ async function mentionsScan() {
   const byKey = new Map<string, WatchedThread>();
   for (const t of pruneThreads(s.threads, NOW)) byKey.set(`${t.channel}:${t.rootTs}`, t);
 
-  // 1. Mention @Sam do người khác viết — bỏ elon, bỏ #sam-daily-digest (elon tự mention Sam ở đó
-  //    trong mọi tin báo — không lọc sẽ tạo vòng lặp tự-thấy-mình), bỏ chính Sam tự nhắc mình.
-  const mentionMatches = await searchSamMentions(MENTIONS_LOOKBACK_DAYS);
+  // 1. Mention chủ do người khác viết — bỏ bot, bỏ digest (bot tự mention chủ ở đó
+  //    trong mọi tin báo — không lọc sẽ tạo vòng lặp tự-thấy-mình), bỏ chính chủ tự nhắc mình.
+  const mentionMatches = await searchOwnerMentions(MENTIONS_LOOKBACK_DAYS);
   let maxMentionTs = s.lastMentionTs;
   for (const m of mentionMatches) {
     if (parseFloat(m.ts) > parseFloat(maxMentionTs)) maxMentionTs = m.ts;
     if (parseFloat(m.ts) <= parseFloat(s.lastMentionTs)) continue;
-    if (m.user === SAM_UID || m.user === ELON_UID || m.channelId === SAM_CHANNEL) continue;
+    if (m.user === OWNER_UID || m.user === BOT_UID || m.channelId === DIGEST_CHANNEL) continue;
     if (firstRun) continue; // seed: chỉ chốt mốc, không báo lịch sử
     const who = await userName(m.user);
     const permalink = m.permalink || (await getPermalink(m.channelId, m.ts));
@@ -361,13 +367,13 @@ async function mentionsScan() {
     pending.push({ thread, replies: [{ who, text: shortText(m.text) }], permalink });
   }
 
-  // 2. Root mới cần theo dõi: message Sam vừa viết (để bắt reply không @-mention Sam).
-  const ownMatches = await searchSamOwnMessages(MENTIONS_LOOKBACK_DAYS);
+  // 2. Root mới cần theo dõi: message chủ vừa viết (để bắt reply không @-mention chủ).
+  const ownMatches = await searchOwnerMessages(MENTIONS_LOOKBACK_DAYS);
   let maxOwnTs = s.lastOwnMsgTs;
   for (const m of ownMatches) {
     if (parseFloat(m.ts) > parseFloat(maxOwnTs)) maxOwnTs = m.ts;
     if (parseFloat(m.ts) <= parseFloat(s.lastOwnMsgTs)) continue;
-    if (m.channelId === SAM_CHANNEL) continue; // Sam nói chuyện với elon ở đây, không cần theo dõi reply
+    if (m.channelId === DIGEST_CHANNEL) continue; // chủ nói chuyện với bot ở đây, không cần theo dõi reply
     const key = `${m.channelId}:${m.ts}`;
     if (byKey.has(key)) continue;
     byKey.set(key, {
@@ -381,7 +387,7 @@ async function mentionsScan() {
     });
   }
 
-  // 3. Quét từng thread đang theo dõi: reply mới của người khác + phát hiện Sam đã vào chốt sổ.
+  // 3. Quét từng thread đang theo dõi: reply mới của người khác + phát hiện chủ đã vào chốt sổ.
   const live: WatchedThread[] = [];
   for (const t of byKey.values()) {
     if (firstRun) {
@@ -395,14 +401,14 @@ async function mentionsScan() {
     }
     let watermark = t.lastCheckedTs;
     let others = upd.others;
-    if (upd.samLatestTs) {
+    if (upd.ownerLatestTs) {
       // Anh đã trả lời trong thread → mọi thứ báo trước đó coi như đã xử lý; câu anh vừa nói trở
-      // thành "Sam:" mới, chỉ gom tiếp phần sau nó.
-      watermark = upd.samLatestTs;
-      t.rootText = upd.samLatestText || t.rootText;
+      // thành dòng chủ mới, chỉ gom tiếp phần sau nó.
+      watermark = upd.ownerLatestTs;
+      t.rootText = upd.ownerLatestText || t.rootText;
       t.kind = "reply";
       t.lastActivityMs = NOW;
-      others = others.filter((o) => parseFloat(o.ts) > parseFloat(upd.samLatestTs as string));
+      others = others.filter((o) => parseFloat(o.ts) > parseFloat(upd.ownerLatestTs as string));
     }
     const fresh: { who: string; text: string }[] = [];
     let firstFreshTs = "";
@@ -435,22 +441,22 @@ async function mentionsScan() {
     live.push(t);
   }
 
-  // 4. Tóm tắt dòng "Sam: ..." (1 lượt Haiku cho cả batch) rồi render digest đánh số.
+  // 4. Tóm tắt dòng chủ (1 lượt Haiku cho cả batch) rồi render digest đánh số.
   const numbered = pending.map((p, i) => ({ ...p, n: i + 1 }));
   const toSummarize = numbered
     .filter((p) => p.thread.kind === "reply" && p.thread.rootText)
     .map((p) => ({ n: p.n, text: p.thread.rootText }));
-  const samLines = await summarizeSamLines(toSummarize);
+  const ownerLines = await summarizeOwnerLines(toSummarize);
   const groups: RenderGroup[] = numbered.map((p) => ({
     n: p.n,
-    samLine: p.thread.kind === "reply" ? (samLines[p.n] ?? shortText(p.thread.rootText, 90)) : null,
+    ownerLine: p.thread.kind === "reply" ? (ownerLines[p.n] ?? shortText(p.thread.rootText, 90)) : null,
     channelName: p.thread.channelName,
     replies: p.replies,
     permalink: p.permalink,
   }));
 
   if (groups.length) {
-    const ts = await postToSam(renderDigest(groups));
+    const ts = await postToOwner(renderDigest(groups));
     s.lastDigest = {
       ts,
       items: numbered.map((p) => ({
@@ -473,13 +479,13 @@ async function mentionsScan() {
   );
 }
 
-// ==================== INBOX: lệnh Sam trả lời trong #sam-daily-digest (mỗi 5') ====================
+// ==================== INBOX: lệnh chủ trả lời trong digest (mỗi 5') ====================
 // "ok all" → ừ hộ vào MỌI thread trong digest gần nhất. Bullet theo số → nhắn đúng nội dung đó vào
 // đúng thread. "đọc hết rồi" → chỉ chốt sổ, không nhắn gì. Mọi tin nhắn ra ngoài ở đây đi bằng
-// xoxp (AS SAM) và CHỈ khi lệnh do chính Sam gõ — samCommands đã lọc user === SAM_UID.
+// xoxp (AS OWNER) và CHỈ khi lệnh do chính chủ gõ — ownerCommands đã lọc user === OWNER_UID.
 async function inbox() {
   const s = loadMentions();
-  const cmds = await samCommands(s.lastInboxTs, s.lastDigest?.ts ?? null);
+  const cmds = await ownerCommands(s.lastInboxTs, s.lastDigest?.ts ?? null);
   if (!cmds.length) {
     log("inbox — không có lệnh mới");
     return;
@@ -492,7 +498,7 @@ async function inbox() {
       log(`inbox — bỏ qua (chưa có digest để áp): ${c.text.slice(0, 50)}`);
       continue;
     }
-    let cmd = parseSamCommand(c.text, items.length);
+    let cmd = parseOwnerCommand(c.text, items.length);
     if (cmd.kind === "unknown") cmd = await classifyCommand(c.text, items.length);
     if (cmd.kind === "read_all") {
       log(`inbox — anh đã đọc hết, chốt sổ ${items.length} item`);
@@ -512,13 +518,13 @@ async function inbox() {
     const done: string[] = [];
     const failed: string[] = [];
     for (const t of targets) {
-      const r = await postThreadAsSam(t.it.channel, t.it.threadTs, t.text);
+      const r = await postThreadAsOwner(t.it.channel, t.it.threadTs, t.text);
       if (r.ok) done.push(`*${t.it.n}.* "${t.text}" → ${t.it.label}`);
       else failed.push(`*${t.it.n}.* ${t.it.label} — lỗi \`${r.error}\``);
       log(`inbox → ${t.it.n}: ${r.ok ? "sent" : r.error}`);
     }
-    if (done.length) await postToSam(`✍️ *Đã trả lời hộ anh* (${done.length})\n` + done.map((d) => `• ${d}`).join("\n"));
-    if (failed.length) await postToSam(`⚠️ *Không gửi được* (${failed.length})\n` + failed.map((d) => `• ${d}`).join("\n"));
+    if (done.length) await postToOwner(`✍️ *Đã trả lời hộ ${addressOwner}* (${done.length})\n` + done.map((d) => `• ${d}`).join("\n"));
+    if (failed.length) await postToOwner(`⚠️ *Không gửi được* (${failed.length})\n` + failed.map((d) => `• ${d}`).join("\n"));
     s.lastDigest = null; // 1 digest áp 1 lần, tránh lệnh sau quét lại thread cũ
   }
   s.lastInboxTs = maxTs;
@@ -526,20 +532,20 @@ async function inbox() {
 }
 
 // ==================== NUDGE: nhắc hộ sau 24h im lặng (giờ hành chính) ====================
-// Sam giao việc KÈM HẠN cho ai đó (channel hoặc DM) mà 24h sau người đó chưa hồi âm → elon nhắn
-// nhắc nhẹ AS SAM, mỗi việc ĐÚNG 1 LẦN, rồi tổng hợp lại báo Sam ở #sam-daily-digest.
-// 7 ngày đầu (tới NUDGE_LIVE_FROM_MS) chỉ soạn nháp cho Sam soi, KHÔNG gửi ra ngoài.
+// Chủ giao việc KÈM HẠN cho ai đó (channel hoặc DM) mà 24h sau người đó chưa hồi âm → bot nhắn
+// nhắc nhẹ AS OWNER, mỗi việc ĐÚNG 1 LẦN, rồi tổng hợp lại báo chủ ở digest.
+// 7 ngày đầu (tới NUDGE_LIVE_FROM_MS) chỉ soạn nháp cho chủ soi, KHÔNG gửi ra ngoài.
 async function nudge() {
   const a = loadAssign();
   const firstRun = !a.seeded;
 
-  // 1. Chấm message mới của Sam: có phải giao việc có hạn không (Haiku).
-  const own = await searchSamOwnMessages(MENTIONS_LOOKBACK_DAYS);
+  // 1. Chấm message mới của chủ: có phải giao việc có hạn không (Haiku).
+  const own = await searchOwnerMessages(MENTIONS_LOOKBACK_DAYS);
   let maxTs = a.lastCheckedTs;
   const fresh = own.filter((m) => {
     if (parseFloat(m.ts) > parseFloat(maxTs)) maxTs = m.ts;
     if (parseFloat(m.ts) <= parseFloat(a.lastCheckedTs)) return false;
-    if (m.channelId === SAM_CHANNEL || firstRun) return false;
+    if (m.channelId === DIGEST_CHANNEL || firstRun) return false;
     return !a.items[`${m.channelId}:${m.ts}`];
   });
   const detected = await detectAssignments(
@@ -594,7 +600,7 @@ async function nudge() {
     it.nudgedAt = new Date().toISOString();
     const line = `• ${it.content} — ${it.assignees.join(", ") || "(chưa rõ ai)"} — "${text}" <${it.permalink}|🔗 thread>`;
     if (live) {
-      const r = await postThreadAsSam(it.channel, it.ts, text);
+      const r = await postThreadAsOwner(it.channel, it.ts, text);
       if (r.ok) sent.push(line);
       else {
         it.status = "open"; // gửi hỏng thì để nhịp sau thử lại
@@ -608,12 +614,12 @@ async function nudge() {
   }
 
   saveAssign(a);
-  if (sent.length) await postToSam(`🔔 *Nhắc thay anh hôm nay* (${sent.length})\n` + sent.join("\n"));
+  if (sent.length) await postToOwner(`🔔 *Nhắc thay ${addressOwner} hôm nay* (${sent.length})\n` + sent.join("\n"));
   if (drafts.length)
-    await postToSam(
+    await postToOwner(
       `🔔 *Nháp nhắc (chưa gửi — đang chạy thử tới 19/09)* (${drafts.length})\n` +
         drafts.join("\n") +
-        `\n_Em chấm đúng thì để nguyên, sai thì anh bảo em chỉnh cách nhận diện._`
+        `\n_${selfRef} chấm đúng thì để nguyên, sai thì ${addressOwner} bảo ${selfRef} chỉnh cách nhận diện._`
     );
   log(`nudge xong — ${sent.length} đã gửi, ${drafts.length} nháp, ${openAssignments(a).length} việc còn theo dõi`);
 }
@@ -628,7 +634,7 @@ async function flushChannelWideDigest() {
       (it) =>
         `• _${it.kind}_ ${shortText(it.text)} — ${it.userName} — #${it.channelName} — <${it.permalink}|🔗 xem>`
     );
-  await postToSam(`📢 *Channel-wide hôm qua* (${lines.length})\n` + lines.join("\n"));
+  await postToOwner(`📢 *Channel-wide hôm qua* (${lines.length})\n` + lines.join("\n"));
   ms.channelWideBuffer = [];
   saveMentions(ms);
 }
@@ -642,7 +648,7 @@ async function digest() {
   await flushChannelWideDigest();
   const open = openTasks(s).sort((a, b) => a.deadlineMs - b.deadlineMs);
   if (!open.length) {
-    await postToSam("🗒️ *Follow-up @elon* — sáng nay không có việc nào đang chờ. 🎉");
+    await postToOwner(`🗒️ *Follow-up @${botName}* — sáng nay không có việc nào đang chờ. 🎉`);
     save(s);
     return;
   }
@@ -653,15 +659,15 @@ async function digest() {
 
   const fmt = (t: Task) =>
     `• ${t.content} — ${assigneeStr(t)} — _${t.deadlineLabel}_ (${humanLeft(t.deadlineMs)}) <${deepLink(t)}|🔗 xem>`;
-  const fmtW = (t: Task) => `• ${t.content} — ${assigneeStr(t)} — _chờ anh cho hạn_ <${deepLink(t)}|🔗 xem>`;
+  const fmtW = (t: Task) => `• ${t.content} — ${assigneeStr(t)} — _chờ ${addressOwner} cho hạn_ <${deepLink(t)}|🔗 xem>`;
 
-  let body = `🗒️ *Digest follow-up @elon* — ${new Date().toLocaleDateString("vi-VN")}\n`;
+  let body = `🗒️ *Digest follow-up @${botName}* — ${new Date().toLocaleDateString("vi-VN")}\n`;
   if (overdue.length) body += `\n*🚨 Quá hạn (${overdue.length})*\n` + overdue.map(fmt).join("\n") + "\n";
   if (soon.length) body += `\n*⏰ Sắp tới hạn ≤48h (${soon.length})*\n` + soon.map(fmt).join("\n") + "\n";
   if (later.length) body += `\n*📌 Đang chờ (${later.length})*\n` + later.map(fmt).join("\n") + "\n";
   if (waiting.length) body += `\n*❓ Chờ deadline (${waiting.length})*\n` + waiting.map(fmtW).join("\n") + "\n";
 
-  await postToSam(body.trim());
+  await postToOwner(body.trim());
   save(s);
   log(`digest xong — ${open.length} task`);
 }
@@ -674,7 +680,7 @@ async function checklist() {
   await scan(s);
   const open = openTasks(s).sort((a, b) => a.deadlineMs - b.deadlineMs);
   if (!open.length) {
-    await postToSam("✅ *Chốt ngày* — không còn follow-up @elon nào đang mở.");
+    await postToOwner(`✅ *Chốt ngày* — không còn follow-up @${botName} nào đang mở.`);
     save(s);
     return;
   }
@@ -683,7 +689,7 @@ async function checklist() {
     const dl = t.needsDeadline ? "chờ hạn" : t.deadlineLabel;
     return `- [ ] ${flag} ${t.content} — ${assigneeStr(t)} — ${dl} <${deepLink(t)}|🔗 xem thread>`;
   });
-  await postToSam(`✅ *Checklist follow-up cuối ngày* (${open.length})\n` + lines.join("\n"));
+  await postToOwner(`✅ *Checklist follow-up cuối ngày* (${open.length})\n` + lines.join("\n"));
   save(s);
   log(`checklist xong — ${open.length} task`);
 }
@@ -699,10 +705,10 @@ async function scanOnly() {
 // Đánh dấu MỌI mention hiện có là đã xử lý (KHÔNG route/execute/ack) để bot
 // chỉ hành động với mention MỚI kể từ thời điểm deploy.
 async function seedInto(s: Store): Promise<number> {
-  const matches = await searchElonMentions();
+  const matches = await searchBotMentions();
   let n = 0;
   for (const m of matches) {
-    if (m.user !== SAM_UID) continue;
+    if (m.user !== OWNER_UID) continue;
     const id = `${m.channelId}:${m.ts}`;
     if (s.tasks[id]) continue;
     const createdMs = Math.round(parseFloat(m.ts) * 1000);
