@@ -89,7 +89,19 @@ module.exports = {
       max_restarts: 50,
       env,
     },
-    job("heartbeat", "heartbeat", "*/30 * * * *"),
+    // heartbeat mỗi phút bằng VÒNG LẶP, không cron: cron_restart của pm2 giết job đang chạy (đo 2026-09-30),
+    // mà heartbeat có thể đang chạy lượt ACTION_NOW/QUESTION vài phút → bị giết rồi chạy lại mãi.
+    // Vòng lặp: chạy xong mới nghỉ 60s rồi chạy tiếp — không chồng, không giết giữa chừng.
+    {
+      name: `${botName}-heartbeat`,
+      cwd: DIR,
+      script: "/bin/bash",
+      args: ["-c", `while true; do "${BUN}" run runner.ts heartbeat; sleep 60; done`],
+      interpreter: "none",
+      autorestart: true,
+      restart_delay: 15000,
+      env,
+    },
     job("mentions", "mentions", "*/30 * * * *"),
     // inbox: bắt lệnh chủ trả lời dưới digest ("ok all" / "1. ok") → nhắn vào thread AS chủ.
     job("inbox", "inbox", "*/5 * * * *"),
