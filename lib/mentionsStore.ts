@@ -35,6 +35,7 @@ export interface WatchedThread {
   kind: "reply" | "mention";
   lastCheckedTs: string; // watermark: message tới mốc này đã xét/đã báo
   lastActivityMs: number; // để prune TTL — đếm từ hoạt động CUỐI, thread còn sống thì còn theo dõi
+  scannedMs?: number; // lần cuối gọi conversations.replies — xoay vòng THREADS_PER_RUN thread/lượt
 }
 
 /** 1 item trong digest vừa gửi — số `n` là thứ chủ dùng để trả lời ("2. done"). */

@@ -8,10 +8,16 @@ import { loadConfig } from "./config.ts";
 export interface Secrets {
   SLACK_USER_TOKEN: string;
   SLACK_BOT_TOKEN: string;
+  SLACK_OWNER_TOKEN: string; // xoxp CỦA CHỦ — đọc DM/mention/thread của chủ, gửi hộ chủ SAU KHI DUYỆT
   SLACK_APP_TOKEN: string;
   SLACK_CLIENT_ID: string;
   SLACK_CLIENT_SECRET: string;
   SLACK_REFRESH_TOKEN: string;
+  HERMES_API_KEY: string; // = API_SERVER_KEY của Hermes (cầu nối DM gọi http://127.0.0.1:8642)
+  JIRA_BASE_URL: string; // Jira Server nội bộ (vd https://space.avada.net)
+  JIRA_PAT: string;
+  GITLAB_API_BASE: string; // vd https://git.avada.net/api/v4
+  GITLAB_TOKEN: string;
 }
 
 type SecretName = keyof Secrets;
@@ -22,10 +28,16 @@ const ENV_PATH = resolve(TOOL_DIR, ".env");
 const KEY_FIELD: Record<SecretName, string> = {
   SLACK_USER_TOKEN: "user_token",
   SLACK_BOT_TOKEN: "bot_token",
+  SLACK_OWNER_TOKEN: "owner_token",
   SLACK_APP_TOKEN: "app_token",
   SLACK_CLIENT_ID: "client_id",
   SLACK_CLIENT_SECRET: "client_secret",
   SLACK_REFRESH_TOKEN: "refresh_token",
+  HERMES_API_KEY: "hermes_api_key",
+  JIRA_BASE_URL: "jira_base_url",
+  JIRA_PAT: "jira_pat",
+  GITLAB_API_BASE: "gitlab_api_base",
+  GITLAB_TOKEN: "gitlab_token",
 };
 
 function readDotenv(): Record<string, string> {

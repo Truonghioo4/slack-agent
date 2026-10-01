@@ -23,8 +23,8 @@ export interface Assignment {
   createdMs: number;
   status: "open" | "replied" | "nudged";
   nudgedAt?: string;
-  draft?: string; // câu nhắc — tuần đầu dry-run thì chỉ lưu + cho chủ xem, không gửi
-  dryRun?: boolean;
+  draft?: string; // câu nhắc đã soạn — đi qua lib/drafts.ts, chủ duyệt mới gửi
+  dryRun?: boolean; // field cũ (thời dry-run 7 ngày), giữ để đọc được data cũ
 }
 
 export interface AssignState {
@@ -52,14 +52,4 @@ export function save(s: AssignState): void {
 
 export function openAssignments(s: AssignState): Assignment[] {
   return Object.values(s.items).filter((a) => a.status === "open");
-}
-
-/** Cửa an toàn: 7 ngày đầu sau deploy chỉ soạn nháp + cho chủ xem, KHÔNG nhắn ra ngoài.
- *  Qua mốc này là tự gửi thật, không cần bật tay. */
-export const NUDGE_LIVE_FROM_MS = new Date("2026-09-19T08:30:00+07:00").getTime();
-export function nudgeIsLive(nowMs: number): boolean {
-  const nudgeLive = process.env.BOT_NUDGE_LIVE ?? process.env.ELON_NUDGE_LIVE;
-  if (nudgeLive === "1") return true;
-  if (nudgeLive === "0") return false;
-  return nowMs >= NUDGE_LIVE_FROM_MS;
 }

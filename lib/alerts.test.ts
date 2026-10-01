@@ -1,0 +1,68 @@
+import { test, expect } from "bun:test";
+import { candidates, evaluate, inQuietHours, COOLDOWN_MS, type AlertState } from "./alerts.ts";
+import type { Item } from "./sources/types.ts";
+
+const noon = new Date(2026, 9, 1, 12, 0).getTime(); // T5 12:00
+const night = new Date(2026, 9, 1, 23, 0).getTime();
+const base = { url: "https://x", title: "t", updatedAt: noon } as const;
+const pipe: Item = { ...base, source: "gitlab", kind: "pipeline.failed", id: "1!2#3", waitingOn: "me" };
+const due: Item = { ...base, source: "jira", kind: "issue.assigned", id: "SB-1", status: "To Do", waitingOn: "me", dueAt: noon + 3600_000 };
+const seeded: AlertState = { version: 1, seeded: true, keys: {} };
+
+test("candidates: pipeline fail, deadline <24h, quá hạn", () => {
+  expect(candidates(pipe, noon).map((a) => a.state)).toEqual(["failed"]);
+  expect(candidates(due, noon).map((a) => a.state)).toEqual(["due24h"]);
+  expect(candidates({ ...due, dueAt: noon - 1 }, noon).map((a) => a.state)).toEqual(["overdue"]);
+});
+
+test("candidates: đang chờ người khác thì không báo deadline/SLA", () => {
+  expect(candidates({ ...due, waitingOn: "tester", slaPct: 300 }, noon)).toEqual([]);
+});
+
+test("candidates: MR im ≥2 ngày làm việc, task Doing không cập nhật", () => {
+  const old = noon - 5 * 86400_000;
+  expect(candidates({ ...base, source: "gitlab", kind: "mr.mine", id: "1!2", updatedAt: old }, noon)[0].type).toBe("stale");
+  expect(candidates({ ...due, dueAt: undefined, status: "Doing", updatedAt: old }, noon)[0].type).toBe("stale");
+  expect(candidates({ ...due, dueAt: undefined, status: "To Do", updatedAt: old }, noon)).toEqual([]);
+});
+
+test("evaluate: lần đầu chỉ chốt mốc, không báo", () => {
+  const r = evaluate([pipe, due], { version: 1, keys: {} }, noon);
+  expect(r.fire).toEqual([]);
+  expect(Object.keys(r.next.keys).length).toBe(2);
+});
+
+test("evaluate: báo khi mới, không báo lại khi trạng thái giữ nguyên", () => {
+  const r1 = evaluate([pipe], seeded, noon);
+  expect(r1.fire.length).toBe(1);
+  const r2 = evaluate([pipe], r1.next, noon + COOLDOWN_MS * 2);
+  expect(r2.fire).toEqual([]);
+});
+
+test("evaluate: leo bậc due24h → overdue thì báo (sau cooldown)", () => {
+  const morning = new Date(2026, 9, 1, 8, 0).getTime(); // + 12h cooldown = 20:00, chưa vào quiet hours
+  const r1 = evaluate([{ ...due, dueAt: morning + 3600_000 }], seeded, morning);
+  const r2 = evaluate([{ ...due, dueAt: morning }], r1.next, morning + COOLDOWN_MS + 1);
+  expect(r2.fire.map((a) => a.state)).toEqual(["overdue"]);
+});
+
+test("evaluate: hết vấn đề rồi tái phát → báo lại", () => {
+  const r1 = evaluate([pipe], seeded, noon);
+  const r2 = evaluate([], r1.next, noon + 60_000);
+  expect(r2.next.keys).toEqual({});
+  expect(evaluate([pipe], r2.next, noon + 120_000).fire.length).toBe(1);
+});
+
+test("evaluate: quiet hours hoãn deadline, pipeline vẫn báo; sáng ra deadline mới báo", () => {
+  expect(inQuietHours(night)).toBe(true);
+  const r = evaluate([pipe, { ...due, dueAt: night + 3600_000 }], seeded, night);
+  expect(r.fire.map((a) => a.type)).toEqual(["pipeline"]);
+  const morning = new Date(2026, 9, 2, 8, 0).getTime();
+  expect(evaluate([pipe, { ...due, dueAt: morning + 3600_000 }], r.next, morning).fire.map((a) => a.type)).toEqual(["deadline"]);
+});
+
+test("machine: warn bị hoãn ban đêm, crit vẫn báo", () => {
+  const m = (status: string): Item => ({ source: "machine", kind: "machine.disk", id: "disk", title: "đĩa", url: "", waitingOn: "me", status, updatedAt: night });
+  expect(evaluate([m("warn")], seeded, night).fire).toEqual([]);
+  expect(evaluate([m("crit")], seeded, night).fire.map((a) => a.type)).toEqual(["machine"]);
+});

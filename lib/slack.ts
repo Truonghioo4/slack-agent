@@ -2,8 +2,7 @@
 // Slack client cho bot follow-up.
 // - user_token (chủ): READS — search.messages, reactions.get, conversations.replies, chat.getPermalink, users.info
 // - bot_token (bot): WRITE mặc định — chat.postMessage (thread + digest), reactions, join
-// - user_token còn dùng để WRITE AS OWNER (postThreadAsOwner) ở 2 lối hẹp: lệnh "ok all"/bullet của chủ,
-//   và nhắc hộ sau 24h — xem README mục "Nói bằng tên chủ".
+// - owner_token (xoxp CỦA CHỦ): WRITE AS OWNER (postThreadAsOwner) — chỉ qua nháp đã duyệt (lib/draftActions.ts).
 // user_token tự refresh khi hết hạn (port từ slack-digest/pull-messages.ts).
 
 import { splitForSlack } from "./format.ts";
@@ -20,8 +19,17 @@ export const DIGEST_CHANNEL = config.channels.digest; // Kênh bot báo cho ch�
 
 let USER_TOKEN: string | null = null;
 let BOT_TOKEN: string | null = null;
+let OWNER_TOKEN: string | null = null;
 
-function tokenFor(kind: "user" | "bot"): string {
+// "owner" = xoxp của CHÍNH chủ. Khác "user": ở cấu hình Avada, "user" là xoxp của tài khoản bot
+// (truongnd1_bot), không phải của chủ — search bằng nó chỉ thấy kênh tài khoản bot có mặt.
+// "read" = token ĐỌC: xoxp của chủ nếu có (thấy mọi kênh chủ có mặt), không thì rơi về "user".
+// Chỉ ĐỌC mới được rơi về; GHI bằng tên chủ ("owner") thì thiếu token là lỗi, không gửi nhầm danh tính.
+type TokenKind = "user" | "bot" | "owner" | "read";
+
+function tokenFor(kind: TokenKind): string {
+  if (kind === "read") return getSecrets().SLACK_OWNER_TOKEN ? tokenFor("owner") : tokenFor("user");
+  if (kind === "owner") return OWNER_TOKEN ?? (OWNER_TOKEN = requireSecret("SLACK_OWNER_TOKEN"));
   if (kind === "user") return USER_TOKEN ?? (USER_TOKEN = requireSecret("SLACK_USER_TOKEN"));
   return BOT_TOKEN ?? (BOT_TOKEN = requireSecret("SLACK_BOT_TOKEN"));
 }
@@ -44,15 +52,18 @@ async function refreshUserToken(): Promise<void> {
 
 type Params = Record<string, string>;
 
+/** Số lần dính 429 trong tiến trình này — log ở cuối job để biết chậm vì rate limit hay vì mạng. */
+export let RATE_LIMITED = 0;
+
 // setTimeout thay Bun.sleep: daemon chạy bằng Node (Bun's ws shim làm ping fail → reconnect loop).
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 async function call(
-  token: "user" | "bot",
+  token: TokenKind,
   method: string,
   params: Params,
   opts: { post?: boolean } = {},
-  retries = 5
+  retries = 8 // 429 của history/replies đòi chờ tới ~1 phút (retry-after 10 × nhiều lần)
 ): Promise<any> {
   for (let i = 0; i < retries; i++) {
     const bearer = tokenFor(token);
@@ -62,13 +73,16 @@ async function call(
         method: "POST",
         headers: { "Content-Type": "application/json; charset=utf-8", Authorization: `Bearer ${bearer}` },
         body: JSON.stringify(params),
+        signal: AbortSignal.timeout(30_000), // không có timeout thì 1 kết nối treo là cả job treo mãi
       });
     } else {
       r = await fetch(`https://slack.com/api/${method}?${new URLSearchParams(params)}`, {
         headers: { Authorization: `Bearer ${bearer}` },
+        signal: AbortSignal.timeout(30_000),
       });
     }
     if (r.status === 429) {
+      RATE_LIMITED++;
       await sleep(parseInt(r.headers.get("retry-after") || "5") * 1000);
       continue;
     }
@@ -78,7 +92,7 @@ async function call(
       await sleep(5000);
       continue;
     }
-    if (token === "user" && (j.error === "invalid_auth" || j.error === "token_expired")) {
+    if ((token === "user" || (token === "read" && !getSecrets().SLACK_OWNER_TOKEN)) && (j.error === "invalid_auth" || j.error === "token_expired")) {
       await refreshUserToken();
       continue;
     }
@@ -104,7 +118,7 @@ export async function searchBotMentions(): Promise<SearchMatch[]> {
   const out: SearchMatch[] = [];
   let page = 1;
   for (; page <= 5; page++) {
-    const j = await call("user", "search.messages", {
+    const j = await call("read", "search.messages", {
       query: `<@${BOT_UID}> from:<@${OWNER_UID}>`,
       count: "100",
       sort: "timestamp",
@@ -152,7 +166,7 @@ async function searchByQuery(query: string): Promise<SearchMatch[]> {
   const out: SearchMatch[] = [];
   let page = 1;
   for (; page <= 5; page++) {
-    const j = await call("user", "search.messages", { query, count: "100", sort: "timestamp", page: String(page) });
+    const j = await call("read", "search.messages", { query, count: "100", sort: "timestamp", page: String(page) });
     if (!j.ok) break;
     for (const m of j.messages?.matches ?? []) {
       out.push({
@@ -175,7 +189,7 @@ async function searchByQuery(query: string): Promise<SearchMatch[]> {
  *  chứ KHÔNG dùng reactions.get: cả user_token lẫn bot_token đều thiếu `reactions:read`,
  *  reactions.get trả missing_scope → hàm này im lặng luôn false (đóng-task-bằng-react chết). */
 export async function ownerReacted(channel: string, ts: string): Promise<boolean> {
-  const j = await call("user", "conversations.replies", { channel, ts, limit: "1" });
+  const j = await call("read", "conversations.replies", { channel, ts, limit: "1" });
   if (!j.ok) {
     console.error(`ownerReacted ${channel}/${ts}: ${j.error}`);
     return false;
@@ -189,6 +203,7 @@ export async function ownerReacted(channel: string, ts: string): Promise<boolean
 export interface ThreadReply {
   ts: string;
   text: string;
+  threadTs?: string; // có khi tin nằm trong thread (reply), khác ts
 }
 
 // Prefix của các post TỰ ĐỘNG. Từ khi bot ghi bằng xoxb, post của bot mang user id bot nên đã bị
@@ -198,7 +213,7 @@ const AUTO_PREFIX = /^(📌|✅|⏰|🔔|🚨|💬|⚙️|🗒️|❓|⏳|⚠️
 
 /** Các reply THỰC của chủ trong thread (bỏ message gốc + bỏ post tự động của bot). */
 export async function ownerThreadReplies(channel: string, ts: string): Promise<ThreadReply[]> {
-  const j = await call("user", "conversations.replies", { channel, ts, limit: "50" });
+  const j = await call("read", "conversations.replies", { channel, ts, limit: "50" });
   if (!j.ok) return [];
   return (j.messages ?? [])
     .filter((m: any) => m.ts !== ts && m.user === OWNER_UID && m.text && !AUTO_PREFIX.test(m.text.trim()))
@@ -228,7 +243,7 @@ export async function threadUpdate(
   rootTs: string,
   afterTs: string
 ): Promise<ThreadUpdate | null> {
-  const j = await call("user", "conversations.replies", { channel, ts: rootTs, limit: "100" });
+  const j = await call("read", "conversations.replies", { channel, ts: rootTs, limit: "100" });
   if (!j.ok) return null;
   const msgs: any[] = j.messages ?? [];
   const root = msgs.find((m) => m.ts === rootTs);
@@ -269,32 +284,30 @@ export async function postThread(channel: string, ts: string, text: string): Pro
   return first;
 }
 
-/** Reply trong thread AS OWNER (xoxp) — bot nói bằng chính tài khoản chủ. Chỉ dùng cho:
- *  (a) lệnh do CHÍNH chủ phát ra trong digest ("ok all" / bullet theo số),
- *  (b) nhắc hộ sau 24h im lặng.
+/** Gửi AS OWNER (xoxp của chủ). CHỈ được gọi từ lib/draftActions.ts `sendDraft()` — tức sau khi
+ *  chủ đã duyệt nháp (luật draft-only, có test bất biến). `ts` rỗng → tin top-level (report vào nhóm).
  *  Lợi kèm: xoxp không dính `not_in_channel` ở private channel chủ đã là member. */
 export async function postThreadAsOwner(
   channel: string,
   ts: string,
   text: string
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; ts?: string }> {
   if (DRY) {
-    console.log(`[DRY] postThreadAsOwner → ${channel}/${ts}: ${text}`);
-    return { ok: true };
+    console.log(`[DRY] postThreadAsOwner → ${channel}/${ts || "(top)"}: ${text}`);
+    return { ok: true, ts: "dry.0" };
   }
   const parts = splitForSlack(text);
   if (!parts.length) return { ok: true };
-  let first: { ok: boolean; error?: string } = { ok: true };
+  let first: { ok: boolean; error?: string; ts?: string } = { ok: true };
+  let threadTs = ts;
   for (const [i, part] of parts.entries()) {
-    const j = await call(
-      "user",
-      "chat.postMessage",
-      { channel, thread_ts: ts, text: part, as_user: "true", unfurl_links: "false" } as any,
-      { post: true }
-    );
+    const params: Record<string, string> = { channel, text: part, as_user: "true", unfurl_links: "false" };
+    if (threadTs) params.thread_ts = threadTs;
+    const j = await call("owner", "chat.postMessage", params, { post: true });
     if (i === 0) {
-      first = { ok: !!j.ok, error: j.error };
+      first = { ok: !!j.ok, error: j.error, ts: j.ts };
       if (!j.ok) return first;
+      if (!threadTs) threadTs = j.ts; // tin dài top-level: phần sau nối vào thread của phần đầu
     } else if (!j.ok) console.error(`postThreadAsOwner phần ${i + 1}/${parts.length}: ${j.error}`);
   }
   return first;
@@ -328,6 +341,10 @@ export async function botPostBlocks(channel: string, text: string, blocks: unkno
 
 /** Post AS ELON (bot) — dùng cho trợ lý hội thoại trong DM. Tin dài tự tách. */
 export async function botPost(channel: string, text: string, threadTs?: string): Promise<void> {
+  if (DRY) {
+    console.log(`\n--- [DRY] botPost → ${channel}/${threadTs || "(top)"} ---\n${text}\n-----------------------\n`);
+    return;
+  }
   for (const part of splitForSlack(text)) {
     const p: any = { channel, text: part, unfurl_links: "false" };
     if (threadTs) p.thread_ts = threadTs;
@@ -339,7 +356,7 @@ export async function botPost(channel: string, text: string, threadTs?: string):
 /** Ngữ cảnh thread (text các message khác, bỏ message gốc) — đọc bằng user_token. */
 export async function threadContext(channel: string, threadTs: string, excludeTs: string): Promise<string | null> {
   if (!threadTs || threadTs === excludeTs) return null;
-  const j = await call("user", "conversations.replies", { channel, ts: threadTs, limit: "30" });
+  const j = await call("read", "conversations.replies", { channel, ts: threadTs, limit: "30" });
   if (!j.ok) return null;
   return (j.messages ?? [])
     .filter((m: any) => m.ts !== excludeTs && m.text)
@@ -358,14 +375,14 @@ export function isDoneReply(text: string): boolean {
 }
 
 export async function getPermalink(channel: string, ts: string): Promise<string> {
-  const j = await call("user", "chat.getPermalink", { channel, message_ts: ts });
+  const j = await call("read", "chat.getPermalink", { channel, message_ts: ts });
   return j.ok ? j.permalink : `https://${loadConfig().workspace.domain}/archives/${channel}/p${ts.replace(".", "")}`;
 }
 
 const userCache = new Map<string, string>();
 export async function userName(id: string): Promise<string> {
   if (userCache.has(id)) return userCache.get(id)!;
-  const j = await call("user", "users.info", { user: id });
+  const j = await call("read", "users.info", { user: id });
   const name = j.ok
     ? j.user?.profile?.display_name || j.user?.real_name || j.user?.name || id
     : id;
@@ -401,7 +418,7 @@ export async function postToOwner(text: string): Promise<string> {
 /** Có ai (không phải chủ/bot) nhắn trong `channel` sau `afterTs` không — dùng cho DM, nơi người ta
  *  trả lời bằng message mới chứ không phải reply trong thread. */
 export async function anyOtherMessageAfter(channel: string, afterTs: string): Promise<boolean> {
-  const j = await call("user", "conversations.history", { channel, oldest: afterTs, limit: "20" });
+  const j = await call("read", "conversations.history", { channel, oldest: afterTs, limit: "20" });
   if (!j.ok) return false;
   return (j.messages ?? []).some(
     (m: any) => m.user && m.user !== OWNER_UID && m.user !== BOT_UID && m.text && parseFloat(m.ts) > parseFloat(afterTs)
@@ -420,18 +437,52 @@ export async function ownerCommands(afterTs: string, digestTs?: string | null): 
       out.push({ ts: m.ts, text: m.text as string });
     }
   };
-  const h = await call("user", "conversations.history", {
+  const h = await call("read", "conversations.history", {
     channel: DIGEST_CHANNEL,
     oldest: afterTs || "0",
     limit: "50",
   });
   if (h.ok) take(h.messages ?? []);
   if (digestTs) {
-    const r = await call("user", "conversations.replies", { channel: DIGEST_CHANNEL, ts: digestTs, limit: "50" });
+    const r = await call("read", "conversations.replies", { channel: DIGEST_CHANNEL, ts: digestTs, limit: "50" });
     if (r.ok) take((r.messages ?? []).filter((m: any) => m.ts !== digestTs));
   }
   const seen = new Set<string>();
   return out
     .filter((m) => (seen.has(m.ts) ? false : (seen.add(m.ts), true)))
     .sort((a, b) => parseFloat(a.ts) - parseFloat(b.ts));
+}
+
+/** Tin CHỦ nhắn trong DM với bot: top-level sau `afterTs`, cộng reply trong MỌI thread của DM có
+ *  hoạt động trong 24h (`latest_reply` của history) sau mốc `threadMarks[root]` (mặc định `afterTs`).
+ *  Chủ trả lời dưới brief/nháp/cảnh báo kiểu nào cũng bắt được. Đọc bằng token bot (tài khoản
+ *  bot là thành viên DM); tin của bot bị loại vì user khác OWNER_UID. */
+// Đọc bằng search.messages, KHÔNG dùng conversations.history/replies: app token của Avada chỉ được
+// ~1 lần/phút cho 2 method đó, tính chung cả app (đo 2026-10-01: nghỉ 75s vẫn bị chặn, retry-after 10).
+// search.messages chịu được 12 lần/phút. `in:<@BOT>` = DM chủ ↔ bot; reply trong thread cũng có,
+// thread_ts nằm trong permalink. Chỉ tin của chủ (`from:`). Index search trễ vài giây — chấp nhận.
+export async function ownerDmMessages(afterTs: string, threadMarks: Record<string, string>): Promise<ThreadReply[]> {
+  const d = new Date(Date.now() - 86400_000);
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const j = await call("read", "search.messages", {
+    query: `from:<@${OWNER_UID}> in:<@${BOT_UID}> after:${day}`,
+    count: "50",
+    sort: "timestamp",
+  });
+  if (!j.ok) throw new Error(`search.messages DM: ${j.error}`);
+  const after = (ts: string, mark: string) => parseFloat(ts) > parseFloat(mark || "0");
+  const out: ThreadReply[] = [];
+  for (const m of j.messages?.matches ?? []) {
+    if (m.channel?.id !== OWNER_DM || m.user !== OWNER_UID || !m.text) continue;
+    const root = /[?&]thread_ts=(\d+\.\d+)/.exec(m.permalink ?? "")?.[1];
+    const threadTs = root && root !== m.ts ? root : undefined;
+    if (!after(m.ts, threadTs ? (threadMarks[threadTs] ?? afterTs) : afterTs)) continue;
+    out.push({ ts: m.ts, text: m.text, ...(threadTs ? { threadTs } : {}) });
+  }
+  return out.sort((a, b) => parseFloat(a.ts) - parseFloat(b.ts));
+}
+
+/** Gọi API đọc bất kỳ bằng token "read" — cho lib/sources/slack.ts. Trả nguyên body (có `ok`). */
+export async function slackRead(method: string, params: Record<string, string>): Promise<any> {
+  return call("read", method, params);
 }

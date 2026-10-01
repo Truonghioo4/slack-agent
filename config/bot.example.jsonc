@@ -24,6 +24,8 @@
     "digest": "C_DIGEST_CHANNEL_ID",
     // Lấy DM channel ID của cuộc trò chuyện chủ ↔ bot; chỉ dùng để nhận.
     "ownerDm": "D_OWNER_BOT_DM_ID",
+    // Kênh nhóm nhận daily report (nháp, chủ duyệt mới đăng). Để trống = tắt report.
+    "team": "",
   },
   "workspace": {
     // Domain workspace trong URL Slack, ví dụ company.slack.com.

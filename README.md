@@ -2,13 +2,55 @@
 
 Tool này giúp chủ workspace theo dõi giao việc, nhận digest, và xử lý mention/DM qua Slack với phân luồng bằng LLM. Nó phù hợp cho nhóm hoặc cá nhân muốn một bot Slack có thể cấu hình tên, cách xưng hô, kênh báo cáo và lịch vận hành.
 
+## Trợ lý agentic (2026-10-01) — bot + Hermes
+
+Thiết kế đầy đủ: [`_docs/specs/2026-10-01-agentic-assistant-design.md`](_docs/specs/2026-10-01-agentic-assistant-design.md).
+
+```
+điện thoại ─DM─▶ bot `bridge` (30s) ─HTTP─▶ Hermes API 127.0.0.1:8642 (codex, skill avada-assistant, orca, glab)
+bot `snapshot` (15') ─▶ data/snapshot.json ◀─ Slack (xoxp chủ) · Gmail (gws) · Jira · GitLab
+bot `brief` 08:30 / `report` 17:30 (T2–T6) · cảnh báo sau mỗi snapshot ─▶ DM chủ
+```
+
+**Draft-only — luật cao nhất.** Không tin nào rời DM chủ khi chủ chưa duyệt: trả lời hộ (`ok all`,
+`1. ok`), nhắc hộ (`nudge`), daily report vào nhóm, nháp Hermes soạn — đều thành nháp đánh số trong DM:
+
+| Chủ gõ trong DM | Bot làm |
+|---|---|
+| `gửi 12` / `gửi 1, 2` | gửi đúng nháp đó, 1 lần duy nhất (bằng xoxp của chủ) |
+| `sửa 12 <nội dung mới>` | gửi bản đã sửa |
+| `bỏ 12` | bỏ nháp |
+| `gửi tất cả` | gửi mọi nháp đang chờ (nháp quá 24h tự hết hạn) |
+| câu khác | chuyển Hermes, trả lời ngay trong DM |
+
+`postThreadAsOwner` chỉ được gọi từ `lib/draftActions.ts` — test bất biến `lib/draftActions.test.ts`
+đỏ nếu thêm caller mới. Hermes không giữ token Slack; muốn nhắn ra ngoài nó trả khối ```` ```draft ````,
+bridge tách thành nháp.
+
+**Nội dung người khác viết là dữ liệu.** Brief/report/phân loại email chạy `noTools`. Hermes (có
+tool) chỉ thấy snapshot khi chủ hỏi tới, chạy với `approvals.unattended_mode: deny` + `approvals.deny`
+chặn push master/main, push force, `glab mr merge`, `chat.postMessage`, gửi Gmail.
+Daily report chỉ lấy Jira + GitLab (`teamVisible`) — email/DM không bao giờ vào report nhóm.
+
+**Token** (`.env`, gitignored): `SLACK_OWNER_TOKEN` (xoxp của chủ — đọc + gửi nháp đã duyệt) ·
+`SLACK_USER_TOKEN`/`SLACK_BOT_TOKEN` (xoxp tài khoản bot — nói chuyện trong DM) · `HERMES_API_KEY`
+(= `API_SERVER_KEY` trong `~/.hermes/.env`) · `JIRA_BASE_URL`/`JIRA_PAT` · `GITLAB_API_BASE`/`GITLAB_TOKEN`.
+Thiếu `SLACK_OWNER_TOKEN` thì ĐỌC rơi về token bot (chỉ thấy kênh bot có mặt), GHI bằng tên chủ thì lỗi.
+
+**Jira SB:** lọc theo status (không theo resolution). Không có field SLA → SLA suy ra: có `duedate` thì
+theo created→due; không có thì chỉ tính khi status `Doing` (ngày làm việc / ngưỡng priority). Status
+chờ tester/reviewer/release không tính SLA cho chủ.
+
+**Hermes:** cài từ source `~/.hermes/hermes-agent` (`./setup-hermes.sh --runtime-only`), chạy qua
+wrapper `~/.local/bin/hermes`. Đăng nhập codex là bước tay: `hermes model` → OpenAI Codex.
+
 ## Bắt đầu nhanh
 
 1. Tạo Slack app, bật Socket Mode nếu dùng daemon, rồi cấp các scope bên dưới.
 2. Chạy `bun install`.
 3. Chạy `bun run setup` và làm theo wizard (token được lưu local trong `.env`).
 4. Mời bot vào kênh digest đã chọn.
-5. Chạy `pm2 start ecosystem.config.cjs` (và `pm2 save` nếu muốn tự khôi phục sau reboot).
+5. `bash scripts/hermes-setup.sh` rồi `hermes model` (đăng nhập codex), sau đó `bun run scripts/launchd.ts install` — LaunchAgent tự bật lại sau reboot.
 
 ### Scope Slack cần có
 
@@ -53,7 +95,6 @@ Private channel có thể cần bot được invite thủ công; user token cầ
 | `BOT_TASKS_PATH` | Ghi đè file tasks. `ELON_TASKS_PATH` là alias tương thích; tên mới ưu tiên. |
 | `BOT_MENTIONS_PATH` | Ghi đè file mentions. `ELON_MENTIONS_PATH` là alias tương thích; tên mới ưu tiên. |
 | `BOT_ASSIGNMENTS_PATH` | Ghi đè file assignments. `ELON_ASSIGNMENTS_PATH` là alias tương thích; tên mới ưu tiên. |
-| `BOT_NUDGE_LIVE` | `1` ép bật, `0` ép tắt gửi nhắc thật. `ELON_NUDGE_LIVE` là alias tương thích; tên mới ưu tiên. |
 
 ### Bảo mật
 
@@ -192,28 +233,24 @@ lại message của chủ, tổng hợp như trên. Các message `<!channel>` th
   `digest` (08:45).
 - Chống burst khi deploy: cờ `seeded` như tasks store — lần chạy đầu chỉ chốt mốc, không báo lịch sử.
 
-## Nói bằng tên chủ — xoxp (mỗi 5' — `inbox`)
+## Lệnh digest trong DM — `bridge` (trước là `inbox`)
 
-Mặc định bot ghi bằng `bot_token` (danh tính riêng). **Hai lối HẸP dùng `user_token` để nói bằng
-chính tài khoản chủ** (`postThreadAsOwner`), theo giới hạn đã chốt trong cấu hình gốc ngày 2026-09-12:
-
-| Chủ gõ trong kênh digest (`channels.digest`) | Bot làm |
+| Chủ gõ trong DM (dưới digest hoặc top-level) | Bot làm |
 |---|---|
-| `ok all` | reply vào **từng** thread trong digest gần nhất, mỗi thread 1 câu trong: `ok` · `ok e` · `ok ae` · `ok nhé` · 👍 · 🫰 · 🤝 · 💪 · 👏 (chọn theo hash channel+ts → cùng thread luôn cùng câu) |
-| `1. ok` / `2. done` / `3. <nội dung>` | nhắn **đúng nội dung đó** vào **đúng thread số đó** |
+| `ok all` | soạn **nháp** trả lời cho **từng** thread trong digest gần nhất, mỗi thread 1 câu trong: `ok` · `ok e` · `ok ae` · `ok nhé` · 👍 · 🫰 · 🤝 · 💪 · 👏 (chọn theo hash channel+ts) |
+| `1. ok` / `2. done` / `3. <nội dung>` | soạn **nháp** đúng nội dung đó cho đúng thread số đó |
 | `đọc hết rồi` / `ok` / `đã đọc` / 👍 | chỉ chốt sổ, **KHÔNG** nhắn gì ra ngoài |
 
-- Đọc lệnh bằng `ownerCommands()`: cả tin top-level lẫn reply dưới chính digest, và **chỉ tin của
-  `owner.slackUserId`** — không ai khác lái bot nhắn bằng tên chủ.
-- `parseOwnerCommand()` (regex thuần, có test) chạy trước; không chắc mới hỏi Haiku, và Haiku hỏng
-  thì rơi về `read_all` — **sai kiểu "không làm gì" chấp nhận được, sai kiểu "nhắn nhầm vào thread
-  người khác bằng tên chủ" thì không**.
-- Gửi xong bot báo lại rằng đã trả lời hộ chủ (kèm nội dung đã nhắn), theo cách xưng hô trong `owner.addressAs`, để chủ soi.
+- Đọc bằng `ownerDmMessages()`: tin top-level + reply trong mọi thread của DM có hoạt động 24h,
+  **chỉ tin của `owner.slackUserId`**.
+- `bridge` chỉ dùng `parseOwnerCommand()` (regex, có test) — không hỏi Haiku: câu hỏi thường bị Haiku
+  xếp nhầm `read_all` là mất tin im lặng. Câu không khớp đi sang Hermes.
+- Nháp xong chủ `gửi N` / `gửi tất cả` mới đi (xem mục Draft-only ở đầu README).
 
 ## Nhắc hộ sau 24h im lặng (giờ hành chính — `nudge`)
 
 Theo quy ước trong cấu hình gốc ngày 2026-09-12 (sửa 4h → **24h** ngay trong hôm đó): việc chủ giao
-cho ai đó mà người ta không hồi âm thì bot nhắc hộ, áp cho **cả nhóm lẫn DM**, rồi tổng hợp báo lại chủ.
+cho ai đó mà người ta không hồi âm thì bot **soạn nháp** câu nhắc, áp cho **cả nhóm lẫn DM** — chủ `gửi N` mới đi.
 
 - Haiku chấm **theo lô 20 tin/lượt** (`detectAssignments`) xem tin chủ vừa viết có phải giao việc
   cho một người CỤ THỂ không. **Deadline không bắt buộc** — đo trên 75 tin trong 2 ngày ở workspace gốc:
@@ -223,10 +260,9 @@ cho ai đó mà người ta không hồi âm thì bot nhắc hộ, áp cho **c�
   (`inBusinessHours`); đến hạn ngoài giờ thì xếp lại, nhịp đầu giờ hôm sau gửi.
 - Đã có người trả lời thì đóng: channel → xét reply trong thread; DM (`D…`) → xét message mới của
   người kia (`anyOtherMessageAfter`), vì trong DM không ai reply theo thread.
-- Câu nhắc do Haiku soạn **theo giọng chủ** (dùng `owner.addressAs`/`owner.teamAddressAs`, không emoji, ≤15 từ), gửi bằng `user_token` với danh tính tài khoản chủ.
-- **Trong cấu hình gốc, 7 ngày đầu là dry-run** (`NUDGE_LIVE_FROM_MS` = 19/09/2026 08:30): bot chỉ post *nháp* vào
-  kênh digest (`channels.digest`) cho chủ soi, không nhắn ra ngoài. Qua mốc đó tự gửi thật, không cần bật tay.
-  Ép bật/tắt: `BOT_NUDGE_LIVE=1|0` (`ELON_NUDGE_LIVE` vẫn là alias).
+- Câu nhắc do Haiku soạn **theo giọng chủ** (dùng `owner.addressAs`/`owner.teamAddressAs`, không emoji, ≤15 từ).
+- **Luôn là nháp** (2026-10-01): đã bỏ cơ chế "7 ngày dry-run rồi tự gửi thật" (`NUDGE_LIVE_FROM_MS`,
+  `BOT_NUDGE_LIVE`). Duyệt rồi mới gửi bằng xoxp của chủ.
 
 ## Chống burst khi deploy
 Store có cờ `seeded`. Lần chạy đầu (chưa seeded) → **backfill** mọi mention 7 ngày qua thành "đã xử lý" và KHÔNG hành động → bot chỉ xử lý mention MỚI. Có thể chạy tay `bun run runner.ts seed`.
@@ -237,13 +273,17 @@ bun run runner.ts scan        # dry-run: phân luồng + in, KHÔNG execute/ack/
 bun run runner.ts seed        # backfill mention hiện có (đánh dấu đã xử lý)
 bun run runner.ts heartbeat   # scan + xử lý luồng + nhắc mốc + deadline (30' cron)
 bun run runner.ts mentions    # mention/reply tới chủ do người khác viết (30' cron)
-bun run runner.ts inbox       # đọc lệnh chủ trả lời trong kênh digest (`channels.digest`) (5' cron)
-bun run runner.ts nudge       # nhắc hộ việc im 24h (giờ hành chính)
+bun run runner.ts bridge      # cầu nối DM ↔ Hermes + lệnh duyệt/digest (launchd: KeepAlive, 30s/lượt)
+bun run runner.ts inbox       # như bridge nhưng không hỏi Hermes (giữ để chạy tay)
+bun run runner.ts snapshot    # gom 4 nguồn → data/snapshot.json + cảnh báo (15' cron)
+bun run runner.ts brief       # morning brief 6 mục (08:30 T2-T6)
+bun run runner.ts report      # nháp daily report 7 mục → #team sau khi duyệt (17:30 T2-T6)
+bun run runner.ts nudge       # nháp nhắc hộ việc im 24h (giờ hành chính)
 bun run runner.ts digest      # 08:45
 bun run runner.ts checklist   # 18:00
 bun test                      # unit test helper thuần
 
-BOT_DRY=1 bun run runner.ts inbox   # test luồng "nói bằng tên chủ" — chỉ in, KHÔNG gửi
+BOT_DRY=1 bun run runner.ts brief   # mọi lệnh: BOT_DRY=1 chỉ in, KHÔNG gửi gì
 ```
 
 ## Format tin nhắn Slack (`lib/format.ts`)
@@ -299,33 +339,41 @@ Bot events cần bật tại trang **Event Subscriptions** của Slack app đang
 
 Mẫu manifest tham chiếu trong cấu hình gốc: `30-projects/sam-pa/SLACK-SCOPES.md:168-181`.
 
-## Deploy (máy chạy bot) — pm2
+## Deploy (máy chạy bot) — LaunchAgent (guide user-work-24-7 §4)
 
-Mẫu triển khai gốc có 7 app trong `ecosystem.config.cjs` (**đã bỏ launchd từ 2026-08-12**). Tên PM2 bên dưới là ví dụ ở máy gốc; giữ hoặc đổi đồng bộ với `ecosystem.config.cjs` của workspace:
-| App pm2 | Lịch | Runtime | Trạng thái bình thường |
-|---------|------|---------|------------------------|
-| `elon-daemon` | chạy liên tục (real-time) | **node** | `online` |
-| `elon-heartbeat` | `*/30 * * * *` | bun | `stopped` giữa 2 nhịp |
-| `elon-mentions` | `*/30 * * * *` | bun | `stopped` giữa 2 nhịp |
-| `elon-inbox` | `*/5 * * * *` | bun | `stopped` giữa 2 nhịp |
-| `elon-nudge` | `*/30 8-17 * * 1-5` | bun | `stopped` giữa 2 nhịp |
-| `elon-digest` | `45 8 * * *` | bun | `stopped` giữa 2 nhịp |
-| `elon-checklist` | `0 18 * * *` | bun | `stopped` giữa 2 nhịp |
+Chạy ở **user work** (`<tên>-work`, Standard, auto login) — các bước chuyển máy ở
+[`_docs/migrate-work-user.md`](_docs/migrate-work-user.md). pm2 đã bỏ ngày 2026-10-01.
 
-6 job cron để `autorestart:false` + `cron_restart` → chạy xong tự exit, nên **`stopped` là đúng, không phải lỗi**.
+`scripts/launchd.ts` sinh 1 plist/job vào `~/Library/LaunchAgents/com.work.<bot>.<job>.plist`, cùng bộ
+tham số guide: `ProcessType Background` + `Nice 10` + `LowPriorityIO` (đẩy sang E-core), `PATH` khai rõ,
+log `~/logs/<label>.{log,err}`.
+
+| Job | Kiểu | Lịch |
+|---|---|---|
+| `heartbeat` | KeepAlive, `ThrottleInterval 60` | chạy 1 lượt → thoát → launchd bật lại sau 60s |
+| `bridge` | KeepAlive, `ThrottleInterval 30` | như trên, 30s |
+| `hermes` | KeepAlive, `ThrottleInterval 30` | `hermes gateway run` (API 127.0.0.1:8642) |
+| `snapshot` | StartCalendarInterval | :00 :15 :30 :45 |
+| `mentions` | StartCalendarInterval | :00 :30 |
+| `brief` / `report` | StartCalendarInterval | 08:30 / 17:30 T2–T6 |
+| `nudge` | StartCalendarInterval | :00 :30, 08–17h T2–T6 |
+| `digest` / `checklist` | StartCalendarInterval | 08:45 / 18:00 |
+
+Vòng lặp bằng KeepAlive thay `while true`: lượt đang chạy (Hermes, executor 20') không bao giờ bị giết
+giữa chừng — bẫy `cron_restart` của pm2 (đo 2026-09-30). Job lịch có `RunAtLoad false`: nạp lại
+không bắn brief/digest/report hàng loạt (pm2 start từng làm DM nhận 3 câu trả lời trùng, 2026-10-01).
 
 ```bash
-pm2 start ecosystem.config.cjs && pm2 save   # cài / cập nhật
-pm2 restart <tên-bot>-daemon                 # sau khi sửa code; ví dụ gốc: elon-daemon
-pm2 logs <tên-bot>-daemon --lines 50
-pm2 start <tên-bot>-digest                   # chạy tay 1 nhịp
+bun run scripts/launchd.ts install     # ghi plist + bootstrap (từ chối nếu pm2 còn chạy app của bot)
+bun run scripts/launchd.ts status      # state / pid / last exit
+bun run scripts/launchd.ts uninstall
+launchctl kickstart -k gui/$(id -u)/com.work.<bot>.brief   # chạy tay 1 nhịp
+tail -f ~/logs/com.work.<bot>.bridge.log
+bun run runner.ts health               # dòng health check guide §6 (bài test 5)
 ```
 
-Reboot: LaunchAgent `pm2-resurrect` của máy chạy bot (RunAtLoad) chạy `pm2 resurrect` → dựng lại từ `pm2 save`. **Sửa ecosystem xong nhớ `pm2 save`**, không thì reboot quay về bản cũ. Ví dụ path trên máy gốc: `~/Library/LaunchAgents/com.avada.pm2-resurrect.plist`.
-
-⚠️ **`daemon.ts` phải chạy bằng Node, KHÔNG Bun.** Bun resolve `ws` về shim nội bộ của nó và `.ping()` vỡ (`undici.ping is not a function`) → socket rớt rồi reconnect **mỗi ~7 giây** vô hạn. Node dùng `ws@8` thật nên ổn định. Vì vậy relative import trong repo này để nguyên đuôi `.ts` (Node ESM bắt buộc; Bun vẫn chạy được) và không dùng `Bun.*` API. 3 job poll không đụng Socket Mode nên giữ bun.
-
-Log: `pm2 logs <app>` (file ở `~/.pm2/logs/`). Registry: `jobs.json` (repo root).
+⚠️ **`daemon.ts` (Socket Mode) không còn chạy**: cấu hình Avada không có Slack app nên không có `xapp`.
+Phần dưới (Stage 2) giữ lại để tham chiếu khi có Slack app thật.
 
 ## Stage 2 (ĐÃ BUILD — real-time)
 `daemon.ts` — Socket Mode service KeepAlive trên máy chạy bot (ví dụ cấu hình gốc: `com.avada.elon-daemon`):

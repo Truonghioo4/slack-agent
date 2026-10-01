@@ -208,7 +208,7 @@ async function main(): Promise<void> {
       writeFileSync(CONFIG_PATH, content, { mode: 0o600 });
     }
     console.log(`\nĐã cấu hình: chủ ${ownerName} (${ownerAuth.user_id}), bot ${botName} (${botAuth.user_id}), ${digestLabel} (${digest}), DM ${ownerDm || "(trống)"}.`);
-    console.log("Tiếp theo: mời bot vào kênh digest; bật Socket Mode nếu dùng daemon; rồi chạy pm2 start ecosystem.config.cjs.");
+    console.log("Tiếp theo: mời bot vào kênh digest; `bash scripts/hermes-setup.sh` rồi `hermes model`; cuối cùng `bun run scripts/launchd.ts install`.");
   } finally {
     rl.close();
   }

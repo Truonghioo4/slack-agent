@@ -7,10 +7,16 @@ import { getSecrets, saveUserToken } from "./secrets.ts";
 const SECRET_ENV_NAMES = [
   "SLACK_USER_TOKEN",
   "SLACK_BOT_TOKEN",
+  "SLACK_OWNER_TOKEN",
   "SLACK_APP_TOKEN",
   "SLACK_CLIENT_ID",
   "SLACK_CLIENT_SECRET",
   "SLACK_REFRESH_TOKEN",
+  "HERMES_API_KEY",
+  "JIRA_BASE_URL",
+  "JIRA_PAT",
+  "GITLAB_API_BASE",
+  "GITLAB_TOKEN",
 ] as const;
 
 test("đọc và ghi token bằng paths.keysBlock tùy biến", () => {

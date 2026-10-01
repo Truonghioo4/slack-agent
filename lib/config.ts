@@ -22,6 +22,7 @@ export interface BotConfigIdentity {
 export interface ChannelsConfig {
   digest: string;
   ownerDm: string;
+  team: string; // kênh nhóm nhận daily report (qua nháp, chủ duyệt mới đăng). Rỗng = không làm report
 }
 
 export interface WorkspaceConfig {
@@ -65,7 +66,7 @@ const DEFAULT_CONFIG: BotConfig = {
     teamAddressAs: "em",
   },
   bot: { slackUserId: "", name: "bot" },
-  channels: { digest: "", ownerDm: "" },
+  channels: { digest: "", ownerDm: "", team: "" },
   workspace: { domain: "" },
   paths: {
     dataDir: resolve(TOOL_DIR, "data"),
@@ -173,6 +174,7 @@ function normalizeConfig(value: unknown): BotConfig {
     channels: {
       digest: stringValue(channels.digest, base.channels.digest),
       ownerDm: stringValue(channels.ownerDm, base.channels.ownerDm),
+      team: stringValue(channels.team, base.channels.team),
     },
     workspace: { domain: stringValue(workspace.domain, base.workspace.domain) },
     paths: {
