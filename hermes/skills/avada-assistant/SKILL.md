@@ -77,7 +77,7 @@ Khi anh giao 1 việc code (vd "fix bug SB-1234 bên booking"):
 2. Tạo worktree + agent:
    ```bash
    orca worktree create --repo name:<repo> --name <sb-1234-ngan-gon> --agent claude \
-     --prompt "<mô tả việc + AC từ Jira>. Làm trên branch này, test, commit, push branch rồi tạo MR bằng glab mr create. KHÔNG merge, KHÔNG push master. Máy 16G: build/test TUẦN TỰ, lệnh nặng chạy bằng 'taskpolicy -b', tắt dev server/watcher khi xong." --json
+     --prompt "<mô tả việc + AC từ Jira>. Làm trên branch này, test, commit, push branch rồi tạo MR bằng glab mr create. KHÔNG merge, KHÔNG push master. Commit message và mô tả MR/PR KHÔNG gắn chữ ký AI (không Co-Authored-By, không 'Generated with Claude Code', không tên model) — làm theo skill commit của brain. Máy 16G: build/test TUẦN TỰ, lệnh nặng chạy bằng 'taskpolicy -b', tắt dev server/watcher khi xong." --json
    ```
 3. Báo anh ngay: đã giao, worktree tên gì. Không ngồi chờ — việc dài thì anh hỏi lại sau.
 4. Theo dõi khi anh hỏi: `orca worktree ps`, `orca terminal list`, `orca terminal read --terminal <id>`.
