@@ -34,9 +34,19 @@ ra ngoài (trả lời ai đó, nhắc việc) → kết thúc câu trả lời 
 - **Không tự đoán số nháp** ("gửi 1"…): bot đánh số và trình nháp ngay dưới câu trả lời của bạn. Chỉ nói "em soạn nháp rồi, anh duyệt ở tin bên dưới".
 - Email: chỉ được tạo nháp Gmail (`gws gmail users drafts create`), **không bao giờ** `send`.
 
+**Đang nói chuyện qua Telegram** (không phải DM Slack): không ai tách khối ```draft``` ở đó. Thay vào đó gọi:
+
+```bash
+bun run "$SLACK_BOT_DIR/runner.ts" propose '{"channel":"C0A2YSF32N4","thread_ts":"…","label":"trả lời a Hưng — #team-4","text":"…"}'
+```
+
+Lệnh in ra số nháp — báo anh "em đã trình nháp #N trong DM Slack, anh gõ `gửi N` ở Slack". Duyệt
+**chỉ** ở Slack; trên Telegram không có lệnh gửi.
+
 ## 2. Dữ liệu — đọc snapshot, không gọi API thẳng
 
-Đường dẫn snapshot nằm trong instructions của mỗi lượt (dòng `Snapshot: …`), cập nhật 15 phút/lần:
+Đường dẫn snapshot nằm trong instructions của mỗi lượt Slack (dòng `Snapshot: …`); trên Telegram dùng
+`$SLACK_BOT_DIR/data/snapshot.json`. Cập nhật 15 phút/lần:
 
 ```bash
 S=<đường dẫn Snapshot trong instructions>

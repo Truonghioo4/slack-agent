@@ -36,11 +36,14 @@ function which(cmd: string): string {
 }
 const BUN = process.env.BUN_BIN || which("bun") || process.execPath;
 const HERMES = process.env.HERMES_BIN || `${HOME}/.local/bin/hermes`;
+// Hermes chạy TRONG brain: tự nạp `.hermes.md` (con trỏ tới rules/profile/memory) từ thư mục làm việc.
+const BRAIN = process.env.BRAIN_DIR || `${HOME}/Workspaces/MyOwnBrain`;
 
 type Cal = { Minute?: number; Hour?: number; Weekday?: number };
 interface Job {
   name: string;
   args: string[];
+  cwd?: string; // mặc định là repo bot
   keepAlive?: number; // ThrottleInterval (giây) — có giá trị = job chạy liên tục
   calendar?: Cal[];
 }
@@ -56,9 +59,10 @@ const every = (minutes: number[], hours?: number[], days?: number[]): Cal[] =>
 export const JOBS: Job[] = [
   { name: "heartbeat", args: [BUN, "run", "runner.ts", "heartbeat"], keepAlive: 60 },
   { name: "bridge", args: [BUN, "run", "runner.ts", "bridge"], keepAlive: 30 },
-  { name: "hermes", args: [HERMES, "gateway", "run"], keepAlive: 30 },
+  { name: "hermes", args: [HERMES, "gateway", "run"], keepAlive: 30, cwd: existsSync(`${BRAIN}/.hermes.md`) ? BRAIN : undefined },
   { name: "snapshot", args: [BUN, "run", "runner.ts", "snapshot"], calendar: every([0, 15, 30, 45]) },
   { name: "mentions", args: [BUN, "run", "runner.ts", "mentions"], calendar: every([0, 30]) },
+  { name: "memsync", args: [BUN, "run", "runner.ts", "memsync"], calendar: every([20], [8]) },
   { name: "brief", args: [BUN, "run", "runner.ts", "brief"], calendar: every([30], [8], WEEKDAYS) },
   { name: "report", args: [BUN, "run", "runner.ts", "report"], calendar: every([30], [17], WEEKDAYS) },
   { name: "nudge", args: [BUN, "run", "runner.ts", "nudge"], calendar: every([0, 30], [8, 9, 10, 11, 12, 13, 14, 15, 16, 17], WEEKDAYS) },
@@ -72,7 +76,8 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const str = (s: string) => `<string>${esc(s)}</string>`;
 
 export function plist(j: Job): string {
-  const env: Record<string, string> = { PATH, HOME, BUN_NO_AUTO_INSTALL: "1", DO_NOT_TRACK: "1" };
+  // SLACK_BOT_DIR: để Hermes (chạy trong brain) gọi được `bun run $SLACK_BOT_DIR/runner.ts propose …`
+  const env: Record<string, string> = { PATH, HOME, BUN_NO_AUTO_INSTALL: "1", DO_NOT_TRACK: "1", SLACK_BOT_DIR: REPO };
   if (config.schedule.tz) env.TZ = config.schedule.tz;
   const cal = j.calendar
     ? `<key>StartCalendarInterval</key><array>${j.calendar
@@ -85,7 +90,7 @@ export function plist(j: Job): string {
 <plist version="1.0"><dict>
 <key>Label</key>${str(label(j))}
 <key>ProgramArguments</key><array>${j.args.map(str).join("")}</array>
-<key>WorkingDirectory</key>${str(REPO)}
+<key>WorkingDirectory</key>${str(j.cwd ?? REPO)}
 <key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k, v]) => `<key>${k}</key>${str(v)}`).join("")}</dict>
 <key>RunAtLoad</key>${j.keepAlive ? "<true/>" : "<false/>"}
 ${alive}${cal}

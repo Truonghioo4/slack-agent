@@ -20,6 +20,7 @@ export type DraftStatus = "pending" | "sending" | "sent" | "dropped" | "expired"
 
 export interface Draft {
   n: number;
+  kind?: "slack" | "brain-memory"; // rỗng = slack. brain-memory: duyệt thì ghi vào brain, không nhắn Slack
   target: DraftTarget;
   text: string;
   origin: string; // "nudge" | "inbox" | "report" | "hermes"
@@ -53,8 +54,15 @@ export function save(s: DraftState, path = DATA_PATH): void {
   renameSync(`${path}.tmp`, path);
 }
 
-export function addDraft(s: DraftState, target: DraftTarget, text: string, origin: string, now = Date.now()): Draft {
-  const d: Draft = { n: s.nextN++, target, text, origin, createdAt: now, status: "pending" };
+export function addDraft(
+  s: DraftState,
+  target: DraftTarget,
+  text: string,
+  origin: string,
+  now = Date.now(),
+  kind: Draft["kind"] = "slack"
+): Draft {
+  const d: Draft = { n: s.nextN++, kind, target, text, origin, createdAt: now, status: "pending" };
   s.items.push(d);
   return d;
 }
@@ -112,6 +120,10 @@ export function parseApproval(text: string): Approval | null {
 
 /** Tin trình nháp cho chủ trong DM. */
 export function renderDraft(d: Draft): string {
+  if (d.kind === "brain-memory") {
+    const body = d.text.split("\n").map((l) => `> ${l}`).join("\n");
+    return `🧠 *[CHỜ DUYỆT] nháp #${d.n}* → ghi vào brain (memory) — Hermes đã tự nhớ:\n${body}\n\`gửi ${d.n}\` = ghi vào brain · \`bỏ ${d.n}\` = quên luôn`;
+  }
   const where = d.target.permalink ? `<${d.target.permalink}|${d.target.label}>` : d.target.label;
   const body = d.text
     .split("\n")

@@ -11,6 +11,7 @@
 //                còn lại chuyển Hermes (codex) rồi trả lời trong DM. Thay `inbox` khi chạy pm2.
 //   snapshot   : 15' — gom Slack/Gmail/Jira/GitLab vào data/snapshot.json rồi chạy luật cảnh báo
 //   brief      : 08:30 T2-T6 — morning brief 6 mục vào DM
+//   memsync    : 08:20 — mục mới trong MEMORY.md của Hermes → nháp [CHỜ DUYỆT] ghi vào brain
 //   health     : in 1 dòng sức khoẻ máy theo guide user-work §6 (RAM/swap/đĩa/load/pmset)
 //   report     : 17:30 T2-T6 — daily report 7 mục → NHÁP đăng #team (chủ duyệt mới đăng)
 //   nudge      : giờ hành chính — việc chủ giao mà 24h chưa ai hồi âm → soạn NHÁP câu nhắc
@@ -59,7 +60,9 @@ import {
   save as saveAssign,
   openAssignments,
 } from "./lib/assignmentsStore.ts";
-import { parseApproval } from "./lib/drafts.ts";
+import { parseApproval, load as loadDrafts } from "./lib/drafts.ts";
+import { readEntries } from "./lib/hermesMemory.ts";
+import { notifyTelegram, isUrgent } from "./lib/telegram.ts";
 import { applyApproval, proposeDrafts } from "./lib/draftActions.ts";
 import { askHermes, conversationName, extractDrafts } from "./lib/hermes.ts";
 import { load as loadBridge, save as saveBridge } from "./lib/bridgeStore.ts";
@@ -664,6 +667,8 @@ async function snapshot() {
   const { fire, next } = evaluateAlerts(snap.sources.flatMap((r) => r.items), prev, NOW);
   saveAlerts(next);
   if (fire.length) await postToOwner(renderAlerts(fire));
+  const urgent = fire.filter(isUrgent);
+  if (urgent.length && (await notifyTelegram(renderAlerts(urgent)))) log(`alerts — ${urgent.length} cảnh báo gấp → Telegram`);
   log(`alerts — ${prev.seeded ? `${fire.length} cảnh báo mới` : "lần đầu: chốt mốc, không báo"}`);
 }
 
@@ -707,6 +712,40 @@ async function report() {
   await proposeDrafts([{ target: { channel: config.channels.team, label: "daily report → nhóm team" }, text }], "report",
     `📝 *Nháp daily report* — ${addressOwner} duyệt thì ${selfRef} đăng vào nhóm`);
   log("report — đã trình nháp");
+}
+
+// ==================== PROPOSE: Hermes (Telegram) đẩy nháp sang DM Slack ====================
+// Trên Telegram không có bridge tách khối ```draft```, nên Hermes gọi lệnh này:
+//   bun run runner.ts propose '{"channel":"C…","thread_ts":"…","label":"…","text":"…"}'
+// Chỉ TRÌNH nháp trong DM Slack — chủ vẫn phải `gửi N` ở Slack. Dùng lại đúng bộ kiểm định dạng của bridge.
+async function propose() {
+  const raw = process.argv[3] ?? "";
+  const { drafts, rejected } = extractDrafts("```draft\n" + raw + "\n```");
+  if (!drafts.length || rejected) {
+    console.error('propose: JSON sai — cần {"channel":"C…|D…|G…","text":"…","thread_ts?":"…","label?":"…"}');
+    process.exit(2);
+  }
+  const [d] = await proposeDrafts(
+    drafts.map((x) => ({ target: { channel: x.channel, threadTs: x.thread_ts, label: x.label }, text: x.text })),
+    "telegram",
+    `📨 *Nháp từ Hermes (Telegram)* — ${addressOwner} duyệt ở đây`
+  );
+  console.log(`đã trình nháp #${d.n} trong DM Slack — anh gõ "gửi ${d.n}" ở Slack để gửi`);
+}
+
+// ==================== MEMSYNC: hộp thư trí nhớ Hermes → brain ====================
+// Mỗi mục trong ~/.hermes/memories/MEMORY.md chưa có nháp đang chờ → 1 nháp brain-memory. Gửi = Claude Code
+// ghi vào brain theo skill memory + xoá khỏi hộp thư; bỏ = xoá khỏi hộp thư (lib/draftActions.ts).
+async function memsync() {
+  const entries = readEntries();
+  const waiting = new Set(loadDrafts().items.filter((d) => d.kind === "brain-memory" && d.status === "pending").map((d) => d.text.trim()));
+  const fresh = entries.filter((e) => !waiting.has(e));
+  await proposeDrafts(
+    fresh.map((text) => ({ target: { channel: "", label: "brain memory" }, text, kind: "brain-memory" as const })),
+    "memsync",
+    `🧠 *Hermes tự nhớ ${fresh.length} điều* — ${addressOwner} duyệt thì ${selfRef} chuyển vào brain`
+  );
+  log(`memsync — hộp thư ${entries.length} mục, ${fresh.length} nháp mới`);
 }
 
 // ==================== NUDGE: nháp nhắc hộ sau 24h im lặng (giờ hành chính) ====================
@@ -906,12 +945,14 @@ try {
   else if (cmd === "snapshot") await snapshot();
   else if (cmd === "brief") await brief();
   else if (cmd === "report") await report();
+  else if (cmd === "memsync") await memsync();
+  else if (cmd === "propose") await propose();
   else if (cmd === "health") console.log(healthLine(await readHealth())); // bài test 5 của guide user-work
   else if (cmd === "nudge") await nudge();
   else if (cmd === "scan") await scanOnly();
   else if (cmd === "seed") await seed();
   else {
-    console.error(`Unknown command: ${cmd} (heartbeat|digest|checklist|mentions|inbox|bridge|snapshot|brief|report|health|nudge|scan|seed)`);
+    console.error(`Unknown command: ${cmd} (heartbeat|digest|checklist|mentions|inbox|bridge|snapshot|brief|report|memsync|propose|health|nudge|scan|seed)`);
     process.exit(1);
   }
 } catch (e) {

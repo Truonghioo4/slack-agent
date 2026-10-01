@@ -29,7 +29,7 @@ const NO_TOOLS = "Bash,BashOutput,KillShell,Edit,Write,NotebookEdit,Read,Glob,Gr
 export function runClaude(
   prompt: string,
   tier: Tier,
-  opts: { timeoutMs?: number; noTools?: boolean } = {}
+  opts: { timeoutMs?: number; noTools?: boolean; cwd?: string } = {}
 ): Promise<ClaudeResult> {
   const timeoutMs = opts.timeoutMs ?? 5 * 60 * 1000;
   const args = ["-p", prompt, "--model", tier, "--permission-mode", "bypassPermissions"];
@@ -37,7 +37,7 @@ export function runClaude(
 
   return new Promise((resolve) => {
     const child = spawn(CLAUDE_BIN, args, {
-      cwd: CEO_BRAIN_DIR,
+      cwd: opts.cwd ?? CEO_BRAIN_DIR,
       env: { ...process.env, HOME: process.env.HOME },
     });
     child.stdin?.end(); // không có input → đóng ngay, khỏi chờ 3s
