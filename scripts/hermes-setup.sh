@@ -32,6 +32,9 @@ KEY=$(grep '^API_SERVER_KEY=' "$ENVF" | cut -d= -f2-)
 "$H" config set approvals.deny '["git push * master", "git push * main", "git push *:master", "git push *:main", "git push --force*", "git push -f*", "git push * --force*", "glab mr merge*", "*chat.postMessage*", "*gmail*send*", "*drafts send*"]' >/dev/null
 if [ -d "$BRAIN/skills" ]; then
   "$H" config set skills.external_dirs "[\"$REPO/hermes/skills\", \"$BRAIN/skills\"]" >/dev/null
+  # Gateway hiểu terminal.cwd "." là placeholder → MESSAGING_CWD hoặc ~ (gateway/cwd_placeholder.py), KHÔNG
+  # phải cwd của tiến trình — phải đặt tuyệt đối, không thì .hermes.md của brain không bao giờ được nạp.
+  "$H" config set terminal.cwd "$BRAIN" >/dev/null
   "$H" config set memory.memory_enabled true >/dev/null        # MEMORY.md = ghi chú vận hành của Hermes
   "$H" config set memory.user_profile_enabled false >/dev/null  # hồ sơ chủ đã ở brain (profile.md, memory/)
   "$H" config set skills.write_approval true >/dev/null   # skill Hermes tự tạo chỉ được stage, không tự áp
