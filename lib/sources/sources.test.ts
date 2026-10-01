@@ -93,6 +93,8 @@ test("healthItems: trong mức → không item; vượt mức → item theo bậ
   expect(healthLine(parseHealth(raw))).toContain("→ OK");
   const bad = healthItems({ memFreePct: 8, swapUsedGB: 5, diskFreeGB: 25, load1: 7, sleep: 10, autorestart: 0 });
   expect(bad.map((i) => `${i.id}:${i.status}`)).toEqual(["mem:crit", "swap:crit", "disk:warn", "load:warn", "sleep:crit", "autorestart:warn"]);
+  // swap cao mà RAM còn nhiều = vết cũ → chỉ warn (không báo đêm, không Telegram)
+  expect(healthItems({ memFreePct: 48, swapUsedGB: 4.6, diskFreeGB: 39, load1: 3, sleep: 0, autorestart: 1 }).map((i) => `${i.id}:${i.status}`)).toEqual(["swap:warn"]);
 });
 
 test("parseHealth: lệnh lỗi (chuỗi rỗng) → null, không báo nhầm", () => {

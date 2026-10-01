@@ -80,7 +80,11 @@ export function evaluate(items: Item[], prev: AlertState, now: number): { fire: 
     }
     // khoá đang deferred mà chưa từng báo: không ghi → nhịp sau (hết quiet hours) báo
   }
-  // khoá không còn trong `candidates` (đã xử lý xong) bị bỏ → tái phát thì báo lại
+  // Khoá không còn vượt mức: GIỮ mốc tới hết cooldown rồi mới bỏ. Bỏ ngay thì chỉ số dao động quanh
+  // ngưỡng (đĩa 29G↔30G, swap 1.9↔2.1G) báo lại mỗi 15' — đo 2026-10-01: 3 lần trong 45'.
+  for (const [key, old] of Object.entries(prev.keys)) {
+    if (!next.keys[key] && now - old.firedAt < COOLDOWN_MS) next.keys[key] = old;
+  }
   return { fire, next };
 }
 

@@ -46,11 +46,26 @@ test("evaluate: leo bậc due24h → overdue thì báo (sau cooldown)", () => {
   expect(r2.fire.map((a) => a.state)).toEqual(["overdue"]);
 });
 
-test("evaluate: hết vấn đề rồi tái phát → báo lại", () => {
+test("evaluate: hết vấn đề rồi tái phát — trong cooldown thì im, quá cooldown thì báo lại", () => {
   const r1 = evaluate([pipe], seeded, noon);
   const r2 = evaluate([], r1.next, noon + 60_000);
-  expect(r2.next.keys).toEqual({});
-  expect(evaluate([pipe], r2.next, noon + 120_000).fire.length).toBe(1);
+  expect(Object.keys(r2.next.keys)).toEqual(Object.keys(r1.next.keys)); // giữ mốc
+  expect(evaluate([pipe], r2.next, noon + 120_000).fire).toEqual([]);
+  const r3 = evaluate([], r2.next, noon + COOLDOWN_MS + 1);
+  expect(r3.next.keys).toEqual({});
+  expect(evaluate([pipe], r3.next, noon + COOLDOWN_MS + 2).fire.length).toBe(1);
+});
+
+test("evaluate: chỉ số dao động quanh ngưỡng không báo lặp", () => {
+  const disk = (status: string): Item => ({ source: "machine", kind: "machine.disk", id: "disk", title: "đĩa", url: "", waitingOn: "me", status, updatedAt: noon });
+  let st = evaluate([disk("warn")], seeded, noon).next;
+  let fired = 0;
+  for (let i = 1; i <= 6; i++) {
+    const r = evaluate(i % 2 ? [] : [disk("warn")], st, noon + i * 15 * 60_000);
+    fired += r.fire.length;
+    st = r.next;
+  }
+  expect(fired).toBe(0);
 });
 
 test("evaluate: quiet hours hoãn deadline, pipeline vẫn báo; sáng ra deadline mới báo", () => {

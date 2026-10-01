@@ -45,7 +45,13 @@ export function healthItems(h: Health, now = Date.now()): Item[] {
   if (h.memFreePct !== null && h.memFreePct < LIMITS.memFreePct)
     add("mem", `RAM còn ${h.memFreePct}% (< ${LIMITS.memFreePct}%) — đóng tab Chrome/agent thừa`, h.memFreePct < 10 ? "crit" : "warn");
   if (h.swapUsedGB !== null && h.swapUsedGB > LIMITS.swapGB)
-    add("swap", `swap ${h.swapUsedGB}G (> ${LIMITS.swapGB}G) — quá tải, giảm agent/build song song`, h.swapUsedGB > 4 ? "crit" : "warn");
+    // macOS không trả swap về tới khi reboot: swap cao mà RAM còn trống = vết cũ, chỉ nhắc nhẹ.
+    // Chỉ "crit" (báo đêm + Telegram) khi swap cao VÀ RAM đang thật sự cạn.
+    add(
+      "swap",
+      `swap ${h.swapUsedGB}G (> ${LIMITS.swapGB}G)${(h.memFreePct ?? 100) < LIMITS.memFreePct ? " và RAM cạn — giảm agent/build song song" : " — RAM vẫn còn, có thể là vết cũ, reboot sẽ hết"}`,
+      h.swapUsedGB > 4 && (h.memFreePct ?? 100) < LIMITS.memFreePct ? "crit" : "warn"
+    );
   if (h.diskFreeGB !== null && h.diskFreeGB < LIMITS.diskFreeGB)
     add("disk", `đĩa trống ${h.diskFreeGB}G (< ${LIMITS.diskFreeGB}G) — dọn theo guide §6`, h.diskFreeGB < 15 ? "crit" : "warn");
   if (h.load1 !== null && h.load1 >= LIMITS.load) add("load", `load ${h.load1} (≥ ${LIMITS.load})`, "warn");
