@@ -1,4 +1,4 @@
-// MEMORY.md của Hermes = HỘP THƯ trí nhớ. Hermes tự ghi (prompt của nó đẩy rất mạnh việc tự lưu, dặn
+// MEMORY.md của Hermes = HỘP THƯ trí nhớ + ghi chú vận hành [bot] (ở lại, không lên brain). Hermes tự ghi (prompt của nó đẩy rất mạnh việc tự lưu, dặn
 // bằng chữ không cản được — đo 2026-10-01), bot mỗi sáng trình từng mục thành nháp [CHỜ DUYỆT]:
 // chủ `gửi N` → Claude Code ghi vào brain theo skill memory rồi xoá mục khỏi đây; `bỏ N` → xoá luôn.
 // Brain vẫn là nguồn sự thật duy nhất (rules/memory-protocol.md); Hermes dùng được ngay trước khi duyệt.
@@ -17,6 +17,13 @@ export function parseEntries(raw: string): string[] {
     .map((e) => e.trim())
     .filter(Boolean);
 }
+
+/** Ghi chú vận hành của chính bot ("[bot] search Slack trễ vài giây") — ở lại trong Hermes, KHÔNG trình
+ *  duyệt vào brain: brain chỉ giữ tri thức về chủ (chủ chốt 2026-10-02, rules/memory-protocol.md). */
+export const isBotNote = (e: string) => /^\s*\[bot\]/i.test(e);
+
+/** Mục cần chủ duyệt để chuyển vào brain = mọi mục trừ ghi chú [bot]. */
+export const ownerEntries = (entries: string[]) => entries.filter((e) => !isBotNote(e));
 
 export const entryKey = (e: string) => createHash("sha1").update(e.trim()).digest("hex").slice(0, 12);
 

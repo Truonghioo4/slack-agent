@@ -40,6 +40,8 @@ if [ -d "$BRAIN/skills" ]; then
   "$H" config set terminal.cwd "$BRAIN" >/dev/null
   "$H" config set memory.memory_enabled true >/dev/null        # MEMORY.md = ghi chú vận hành của Hermes
   "$H" config set memory.user_profile_enabled false >/dev/null  # hồ sơ chủ đã ở brain (profile.md, memory/)
+  # MEMORY.md chứa cả hộp thư lẫn ghi chú [bot] lâu dài — 2200 mặc định thì ghi chú chiếm hết chỗ hộp thư.
+  "$H" config set memory.memory_char_limit 4000 >/dev/null
   "$H" config set skills.write_approval true >/dev/null   # skill Hermes tự tạo chỉ được stage, không tự áp
 else
   "$H" config set skills.external_dirs "[\"$REPO/hermes/skills\"]" >/dev/null

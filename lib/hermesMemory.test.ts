@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseEntries, removeEntry, readEntries, promoteResult, promotePrompt, entryKey } from "./hermesMemory.ts";
+import { parseEntries, removeEntry, readEntries, promoteResult, promotePrompt, entryKey, isBotNote, ownerEntries } from "./hermesMemory.ts";
 
 test("parseEntries tách theo § của Hermes, bỏ rỗng", () => {
   expect(parseEntries("A\n§\nB dòng 1\nB dòng 2\n§\n\n")).toEqual(["A", "B dòng 1\nB dòng 2"]);
@@ -27,4 +27,11 @@ test("promoteResult đọc dòng kết quả cuối", () => {
 test("promotePrompt nói rõ đã duyệt + số nháp; entryKey ổn định", () => {
   expect(promotePrompt("x", 7)).toContain("nháp #7");
   expect(entryKey(" a ")).toBe(entryKey("a"));
+});
+
+test("ghi chú [bot] ở lại trong Hermes, không bao giờ thành nháp vào brain", () => {
+  const all = parseEntries("Anh thích bản tin ngắn\n§\n[bot] search Slack trễ vài giây\n§\n  [BOT] Jira cần User-Agent trình duyệt\n§\nViệc dở: MR !370");
+  expect(all.filter(isBotNote)).toHaveLength(2);
+  expect(ownerEntries(all)).toEqual(["Anh thích bản tin ngắn", "Việc dở: MR !370"]);
+  expect(isBotNote("Ghi chú về [bot] ở giữa câu")).toBe(false); // chỉ tiền tố mới tính
 });
