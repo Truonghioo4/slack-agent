@@ -1,0 +1,6 @@
+name: tidy-replies
+version: 1.0.0
+description: "Dọn câu trả lời Telegram/Slack trước khi gửi: gom link nguồn chèn giữa câu về một dòng 🔗 cuối tin, bỏ tham số theo dõi, bỏ in đậm ngoài nhãn mục."
+author: "slack-bot-assistant"
+provides_hooks:
+  - transform_llm_output

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { toMrkdwn, splitForSlack, SLACK_LIMIT } from "./format.ts";
+import { toMrkdwn, toSlackMessage, splitForSlack, SLACK_LIMIT } from "./format.ts";
 
 describe("toMrkdwn", () => {
   test("đậm **x** -> *x*, KHÔNG để sót hai sao", () => {
@@ -40,6 +40,47 @@ describe("toMrkdwn", () => {
     expect(out.startsWith("```")).toBe(true);
     expect(out).toContain("| 1 | 2 |");
     expect(out).not.toContain("|---|");
+  });
+
+  test("bảng trong code block được đệm cho thẳng cột", () => {
+    const out = toMrkdwn("| a | bb |\n|---|---|\n| ccc | d |");
+    expect(out).toBe("```\n| a   | bb |\n| ccc | d  |\n```");
+  });
+});
+
+describe("toSlackMessage", () => {
+  const md = "Câu đầu **quan trọng**.\n\n| Mục | Trạng thái |\n|---|---|\n| [SB-1](https://x.co/1) | ⏳ chờ |\n| **B** | ✅ |\n\n- ghi chú";
+
+  test("không có bảng -> chỉ text mrkdwn", () => {
+    expect(toSlackMessage("**a**\n- b")).toEqual({ text: "*a*\n• b" });
+  });
+
+  test("bảng -> section + table + section", () => {
+    const { blocks } = toSlackMessage(md) as { blocks: any[] };
+    expect(blocks.map((b) => b.type)).toEqual(["section", "table", "section"]);
+    expect(blocks[0].text.text).toBe("Câu đầu *quan trọng*.");
+    expect(blocks[2].text.text).toBe("• ghi chú");
+    const rows = blocks[1].rows;
+    expect(rows).toHaveLength(3); // header + 2, bỏ dòng |---|
+    expect(rows[0][0]).toEqual({ type: "raw_text", text: "Mục" });
+    expect(rows[2][0]).toEqual({ type: "raw_text", text: "B" }); // bỏ ** trong ô
+    expect(rows[1][0].type).toBe("rich_text");
+    expect(rows[1][0].elements[0].elements).toEqual([{ type: "link", url: "https://x.co/1", text: "SB-1" }]);
+  });
+
+  test("hàng thiếu ô được đệm đủ số cột", () => {
+    const { blocks } = toSlackMessage("| a | b |\n|---|---|\n| 1 |") as { blocks: any[] };
+    expect(blocks[0].rows[1]).toHaveLength(2);
+  });
+
+  test("bảng thứ hai vẫn là code block (Slack chỉ nhận 1 bảng/tin)", () => {
+    const { blocks } = toSlackMessage("| a |\n|---|\n| 1 |\n\n| b |\n|---|\n| 2 |") as { blocks: any[] };
+    expect(blocks.map((b) => b.type)).toEqual(["table", "section"]);
+    expect(blocks[1].text.text).toContain("```");
+  });
+
+  test("chữ quá dài cho section -> bỏ blocks, dùng text", () => {
+    expect(toSlackMessage("x".repeat(3500) + "\n\n| a |\n|---|\n| 1 |").blocks).toBeUndefined();
   });
 });
 

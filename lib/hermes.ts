@@ -3,6 +3,9 @@
 // là stateless, phải tự gửi lại cả lịch sử.
 // Hermes KHÔNG giữ token Slack: muốn nhắn ra ngoài thì trả khối ```draft``` — bot tách thành nháp.
 
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { getSecrets } from "./secrets.ts";
 
 export const HERMES_URL = process.env.HERMES_API_URL || "http://127.0.0.1:8642/v1";
@@ -96,9 +99,26 @@ export function extractDrafts(text: string): { reply: string; drafts: HermesDraf
   return { reply, drafts, rejected };
 }
 
-/** Tên hội thoại Hermes cho 1 tin DM: theo thread nếu chủ nhắn trong thread, không thì theo ngày. */
-export function conversationName(threadTs: string | undefined, now = new Date()): string {
-  if (threadTs) return `dm-${threadTs}`;
+/** Mã phiên bản luật trình bày: hash khối `platform_hints:` trong config Hermes. Hermes giữ nguyên system
+ *  prompt suốt một conversation → đổi luật mà giữ tên cũ thì bot vẫn trả lời kiểu cũ (đo 2026-10-02). */
+export function hintRev(configYaml: string): string {
+  const m = /^platform_hints:\n(?:[ \t].*\n?|\n)*/m.exec(configYaml);
+  return m ? createHash("sha1").update(m[0]).digest("hex").slice(0, 6) : "";
+}
+
+const HERMES_CONFIG = process.env.HERMES_CONFIG_PATH || `${homedir()}/.hermes/config.yaml`;
+// .hermes.md của brain cũng nằm trong system prompt → đổi nó cũng phải sang conversation mới.
+const HERMES_CONTEXT = `${process.env.BRAIN_DIR || `${homedir()}/Workspaces/MyOwnBrain`}/.hermes.md`;
+const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf-8") : "");
+const currentRev = () => {
+  const parts = hintRev(read(HERMES_CONFIG)) + read(HERMES_CONTEXT);
+  return parts ? createHash("sha1").update(parts).digest("hex").slice(0, 6) : "";
+};
+
+/** Tên hội thoại Hermes cho 1 tin DM: theo thread nếu chủ nhắn trong thread, không thì theo ngày;
+ *  kèm mã luật trình bày để đổi luật là sang conversation mới. */
+export function conversationName(threadTs: string | undefined, now = new Date(), rev = currentRev()): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `dm-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  const base = threadTs ? `dm-${threadTs}` : `dm-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  return rev ? `${base}-r${rev}` : base;
 }

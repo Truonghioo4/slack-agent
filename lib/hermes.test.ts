@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { conversationName, extractDrafts, responseText } from "./hermes.ts";
+import { conversationName, extractDrafts, hintRev, responseText } from "./hermes.ts";
 
 test("responseText: ưu tiên output_text, bỏ commentary", () => {
   expect(responseText({ output_text: " xin chào " })).toBe("xin chào");
@@ -36,6 +36,17 @@ test("extractDrafts: không có khối → nguyên văn", () => {
 });
 
 test("conversationName: theo thread, không thì theo ngày", () => {
-  expect(conversationName("1.2")).toBe("dm-1.2");
-  expect(conversationName(undefined, new Date(2026, 9, 1))).toBe("dm-2026-10-01");
+  expect(conversationName("1.2", new Date(), "")).toBe("dm-1.2");
+  expect(conversationName(undefined, new Date(2026, 9, 1), "")).toBe("dm-2026-10-01");
+  expect(conversationName(undefined, new Date(2026, 9, 1), "abc123")).toBe("dm-2026-10-01-rabc123");
+});
+
+test("hintRev: đổi theo khối platform_hints, bỏ qua phần khác của config", () => {
+  const a = "model:\n  x: 1\nplatform_hints:\n  telegram:\n    append: A\nplugins:\n  enabled: []\n";
+  const b = a.replace("append: A", "append: B");
+  const c = a.replace("x: 1", "x: 2");
+  expect(hintRev(a)).toHaveLength(6);
+  expect(hintRev(a)).not.toBe(hintRev(b));
+  expect(hintRev(a)).toBe(hintRev(c));
+  expect(hintRev("model: {}\n")).toBe("");
 });

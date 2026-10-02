@@ -28,6 +28,9 @@ if ! grep -q '^API_SERVER_KEY=' "$ENVF"; then
 fi
 KEY=$(grep '^API_SERVER_KEY=' "$ENVF" | cut -d= -f2-)
 
+SEL=$(ls "$HOME"/.hermes/installs/*/pm-runtime/selected.json | head -1)
+HPY_ALL="$(dirname "$SEL")/$(/usr/bin/python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['generation'])" "$SEL")/bin/python"
+
 "$H" config set approvals.unattended_mode deny >/dev/null
 "$H" config set approvals.deny '["git push * master", "git push * main", "git push *:master", "git push *:main", "git push --force*", "git push -f*", "git push * --force*", "glab mr merge*", "*chat.postMessage*", "*gmail*send*", "*drafts send*"]' >/dev/null
 if [ -d "$BRAIN/skills" ]; then
@@ -51,9 +54,91 @@ if command -v get-secret >/dev/null 2>&1; then
     /usr/bin/sed -i '' '/^TELEGRAM_BOT_TOKEN=/d;/^TELEGRAM_ALLOWED_USERS=/d;/^TELEGRAM_HOME_CHANNEL=/d' "$ENVF"
     # home channel = chat riêng với chủ (chat id = user id) — không đặt thì Hermes hỏi /sethome ở tin đầu
     printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_ALLOWED_USERS=%s\nTELEGRAM_HOME_CHANNEL=%s\n' "$TG_TOKEN" "$TG_USER" "$TG_USER" >> "$ENVF"
+    # Chat 1-1: trích lại tin của chủ ở đầu mỗi câu trả lời chỉ tốn chỗ trên điện thoại.
+    /usr/bin/sed -i '' '/^TELEGRAM_REPLY_TO_MODE=/d' "$ENVF"
+    printf 'TELEGRAM_REPLY_TO_MODE=off\n' >> "$ENVF"
+    "$H" config set platforms.telegram.extra.disable_link_previews true >/dev/null
+    # Bảng thật (Bot API 10.1 rich messages) — chỉ tin có bảng/task list mới đi đường rich, tin thường vẫn MarkdownV2.
+    "$H" config set platforms.telegram.extra.rich_messages true >/dev/null
+    # Hint mặc định của Hermes chỉ nói cú pháp; model tự rải **đậm** khắp câu, dồn đoạn dài, dán URL trần
+    # (đo 2026-10-02) — thêm luật trình bày cho màn hình điện thoại; chủ muốn gì tóm được thì thành bảng.
+    # `config set` không ghi được chuỗi nhiều dòng có "a: b" / "- x" (parse thành dict hoặc giữ nguyên ký tự
+    # escape) → ghi bằng read/save_config của chính Hermes, qua python của runtime đang chọn.
+    (cd "$SRC" && "$HPY_ALL" - <<'PY'
+import sys
+sys.path.insert(0, ".")
+from hermes_cli.config import read_user_config_raw, save_config
+HINT = """Formatting for Telegram (the owner reads on a phone, in Vietnamese). What matters most is how the content is ORGANISED; icons are only signposts.
+
+ORGANISE FIRST:
+- Lead with the conclusion: the one thing the owner must know or do.
+- Order sections and points by importance/urgency, not by data source. Actions come before background.
+- Group related facts under one section; never repeat a fact in two sections.
+- Each point = one idea, starting with its subject or keyword (ticket ID, file, person), then the fact, then the consequence.
+- Give concrete values (IDs, dates, numbers, file:line). Drop filler, hedging and generic advice.
+- If something is unknown, say it once, in one line, where it matters.
+- Status / briefing / "what should I do" questions: group by what the owner has to do, never by source. Use these sections in this order, skipping empty ones: "🔥 Cần làm ngay" (has a deadline or blocks others) · "⏳ Đang chờ người khác" · "📋 Để sau" · "⚠️ Lưu ý" (machine, missing data).
+
+SHORT ANSWER (fits in 3 lines): plain sentences. No labels, no icons, no table.
+
+ANYTHING LONGER than 3 lines MUST use this layout ("Tóm lại" line + `###` sections):
+
+**Tóm lại:** <one short sentence, max ~15 words>
+
+### <icon> <Section label>
+• <point>
+• <point>
+
+### <icon> <Section label>
+| Cột | Cột |
+|---|---|
+| ngắn | ngắn |
+
+> <optional: 1-2 lines on what the owner should do or decide>
+
+🔗 [Tên nguồn](https://clean-url) · [Tên nguồn](https://clean-url)
+
+ICONS — few and meaningful:
+- One icon per section heading, chosen by meaning: 📋 tasks/list · 📊 comparison/numbers · 🧩 technical/how it works · ⚠️ risks/caveats · 📌 next steps · ❓ need info from the owner. No icon on the "Tóm lại" line.
+- Status icons ONLY where a status is the point (a table status column, or a point whose status differs from its neighbours): ✅ done · ⏳ waiting · 🔄 in progress · ❌ failed/blocked · 🔥 urgent. Never put an icon at the start of every bullet. Never decorate.
+- A whole reply normally has 2-6 icons in total.
+
+RULES:
+- Section labels are `### <icon> <label>` headings (they keep spacing on every client). Max 4 sections. Bold only "Tóm lại:".
+- Bullets use "•", one line each where possible, max 5 per section, no nesting.
+- Tables only for 3+ comparable items: 2-3 columns, cells under ~25 characters, max 8 rows, no links in cells except a short ID link in the first column like [SB-17191](url).
+- Sources: never inline. One 🔗 line at the very end, max 3, short names, no tracking parameters.
+- No horizontal rules, no math, no <details>. Never repeat the question. No closing filler."""
+cfg = read_user_config_raw()
+cfg.setdefault("platform_hints", {})["telegram"] = {"append": HINT}
+# api_server chỉ có bridge Slack của bot gọi: hint mặc định "assume plain text, no markdown" làm câu trả lời
+# thành văn xuôi dày đặc. Bridge đổi Markdown -> mrkdwn và bảng đầu tiên -> table block (lib/format.ts).
+cfg["platform_hints"]["api_server"] = {"replace": (
+    "Your reply is posted into the owner's Slack DM by a bridge that converts standard Markdown to Slack "
+    "formatting, and the FIRST Markdown pipe table into a native Slack table (one table per message; any "
+    "later table becomes a code block).\n" + HINT.split("\n", 1)[1]
+)}
+save_config(cfg)
+PY
+)
     echo "  ✓ Telegram: chỉ user $TG_USER được nói chuyện với bot"
   fi
 fi
+
+# Plugin dọn câu trả lời (gom link nguồn, bỏ in đậm thừa) — luật trình bày làm bằng code, không chờ model nghe lời.
+mkdir -p "$HOME/.hermes/plugins"
+ln -sfn "$REPO/hermes/plugins/tidy-replies" "$HOME/.hermes/plugins/tidy-replies"
+(cd "$SRC" && "$HPY_ALL" - <<'PY'
+import sys
+sys.path.insert(0, ".")
+from hermes_cli.config import read_user_config_raw, save_config
+cfg = read_user_config_raw()
+en = cfg.setdefault("plugins", {}).setdefault("enabled", [])
+if "tidy-replies" not in en:
+    en.append("tidy-replies")
+save_config(cfg)
+PY
+)
 
 BOTENV="$REPO/.env"
 touch "$BOTENV" && chmod 600 "$BOTENV"
