@@ -552,3 +552,24 @@ export async function replyGuest(channel: string, msg: { text: string; blocks?: 
   await botPost(channel, msg.text, threadTs);
 }
 
+// ---- Hỏi lại chủ bằng reaction (lib/clarify.ts) ----
+
+/** Post 1 tin (không tách) bằng bot, trả ts — cần ts để thả reaction và nhận câu trả lời. */
+export async function botPostTs(channel: string, text: string, threadTs?: string): Promise<string> {
+  if (DRY) {
+    console.log(`\n--- [DRY] botPostTs → ${channel}/${threadTs || "(top)"} ---\n${text}\n`);
+    return "dry.0";
+  }
+  const p: any = { channel, text, unfurl_links: "false" };
+  if (threadTs) p.thread_ts = threadTs;
+  const j = await call("bot", "chat.postMessage", p, { post: true });
+  if (!j.ok) throw new Error(`botPostTs: ${j.error}`);
+  return j.ts;
+}
+
+/** Reaction trên 1 tin. Dùng reactions.get, KHÔNG conversations.replies (~1 lần/phút cho cả app). */
+export async function reactionsOf(channel: string, ts: string): Promise<{ name: string; users?: string[] }[]> {
+  const j = await call("bot", "reactions.get", { channel, timestamp: ts, full: "true" });
+  if (!j.ok) throw new Error(`reactions.get: ${j.error}`);
+  return j.message?.reactions ?? [];
+}

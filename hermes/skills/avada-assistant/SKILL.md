@@ -30,6 +30,9 @@ ra ngoài (trả lời ai đó, nhắc việc) → kết thúc câu trả lời 
 
 - `channel` bắt buộc, ID dạng `C…`/`D…`/`G…` lấy từ snapshot — **không đoán**. Không có ID thì hỏi anh.
 - `thread_ts` lấy từ `id`/`url` của item trong snapshot; bỏ trống = tin top-level.
+- `text` gửi **dưới tên anh** → viết đúng giọng anh theo skill `slack-team4` (bảng xưng hô từng người):
+  anh là người trẻ nhất team nên xưng **em**, gọi anh/chị — **không** "mình"/"tôi"; viết thường, ngắn,
+  không emoji, tag người ở cuối câu.
 - Nhiều nháp → nhiều khối. Khối sai định dạng bị bot loại, không gửi.
 - **Không tự đoán số nháp** ("gửi 1"…): bot đánh số và trình nháp ngay dưới câu trả lời của bạn. Chỉ nói "em soạn nháp rồi, anh duyệt ở tin bên dưới".
 - Email: chỉ được tạo nháp Gmail (`gws gmail users drafts create`), **không bao giờ** `send`.

@@ -5,6 +5,7 @@
 // tối thiểu → "command not found").
 //
 //   bun run scripts/launchd.ts install     # ghi plist vào ~/Library/LaunchAgents rồi bootstrap
+//   bun run scripts/launchd.ts install guest   # chỉ job nêu tên — không làm gián đoạn hermes đang trả lời
 //   bun run scripts/launchd.ts uninstall   # bootout + xoá plist
 //   bun run scripts/launchd.ts status      # state / pid / last exit từng job
 //   bun run scripts/launchd.ts print       # in plist ra stdout, không đụng gì
@@ -59,6 +60,7 @@ const every = (minutes: number[], hours?: number[], days?: number[]): Cal[] =>
 export const JOBS: Job[] = [
   { name: "heartbeat", args: [BUN, "run", "runner.ts", "heartbeat"], keepAlive: 60 },
   { name: "bridge", args: [BUN, "run", "runner.ts", "bridge"], keepAlive: 30 },
+  { name: "guest", args: [BUN, "run", "runner.ts", "guest"], keepAlive: 120 }, // 2 search/lượt; search.messages của app chịu ~12/phút chung với bridge — tắt bằng guest.enabled
   { name: "hermes", args: [HERMES, "gateway", "run"], keepAlive: 30, cwd: existsSync(`${BRAIN}/.hermes.md`) ? BRAIN : undefined },
   { name: "snapshot", args: [BUN, "run", "runner.ts", "snapshot"], calendar: every([0, 15, 30, 45]) },
   { name: "mentions", args: [BUN, "run", "runner.ts", "mentions"], calendar: every([0, 30]) },
@@ -137,7 +139,8 @@ if (import.meta.main) {
     if (!existsSync(BUN)) throw new Error(`không thấy bun ở ${BUN}`);
     mkdirSync(AGENTS, { recursive: true });
     mkdirSync(LOGS, { recursive: true });
-    for (const j of JOBS) {
+    const only = process.argv.slice(3);
+    for (const j of JOBS.filter((x) => !only.length || only.includes(x.name))) {
       if (j.name === "hermes" && !existsSync(HERMES)) {
         console.warn(`bỏ qua hermes: chưa có ${HERMES} (chạy scripts/hermes-setup.sh)`);
         continue;
