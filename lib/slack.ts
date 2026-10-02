@@ -486,3 +486,69 @@ export async function ownerDmMessages(afterTs: string, threadMarks: Record<strin
 export async function slackRead(method: string, params: Record<string, string>): Promise<any> {
   return call("read", method, params);
 }
+
+// ---- Khách (spec 2026-10-02-guest-access): người khác nhắn bot ----
+
+export interface GuestMessage {
+  ts: string;
+  user: string;
+  text: string;
+  channel: string;
+  where: "dm" | "channel";
+  threadTs?: string; // gốc thread nếu tin nằm trong thread
+}
+
+/** Tin người khác gửi bot: DM tới bot + tag bot trong `channels`. Đọc bằng token BOT (DM của bot
+ *  chỉ token bot thấy). Bỏ: tin của bot, DM chủ↔bot (đường của chủ đi bridge→Hermes), kênh ngoài
+ *  danh sách, nhóm DM nhiều người. Search thay vì history vì giới hạn ~1 lần/phút của history. */
+export async function guestMessages(afterTs: string, channels: string[]): Promise<GuestMessage[]> {
+  const d = new Date(Date.now() - 86400_000);
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const queries = [`to:<@${BOT_UID}> -from:<@${BOT_UID}> after:${day}`, `<@${BOT_UID}> -from:<@${BOT_UID}> after:${day}`];
+  const seen = new Set<string>();
+  const out: GuestMessage[] = [];
+  for (const query of queries) {
+    const j = await call("bot", "search.messages", { query, count: "50", sort: "timestamp" });
+    if (!j.ok) throw new Error(`search.messages guest: ${j.error}`);
+    for (const m of j.messages?.matches ?? []) {
+      const ch = m.channel?.id as string | undefined;
+      if (!ch || !m.user || !m.text || m.user === BOT_UID || ch === OWNER_DM) continue;
+      if (parseFloat(m.ts) <= parseFloat(afterTs || "0") || seen.has(`${ch}:${m.ts}`)) continue;
+      const isDm = !!m.channel?.is_im;
+      if (!isDm && (m.channel?.is_mpim || !channels.includes(ch))) continue;
+      if (!isDm && !m.text.includes(`<@${BOT_UID}`)) continue; // ở kênh chỉ nhận tin có tag bot
+      seen.add(`${ch}:${m.ts}`);
+      const root = /[?&]thread_ts=(\d+\.\d+)/.exec(m.permalink ?? "")?.[1];
+      out.push({ ts: m.ts, user: m.user, text: m.text, channel: ch, where: isDm ? "dm" : "channel", ...(root && root !== m.ts ? { threadTs: root } : {}) });
+    }
+  }
+  return out.sort((a, b) => parseFloat(a.ts) - parseFloat(b.ts));
+}
+
+let teamIdCache = "";
+/** team_id của workspace (auth.test bằng token bot). */
+export async function workspaceTeamId(): Promise<string> {
+  if (teamIdCache) return teamIdCache;
+  const j = await call("bot", "auth.test", {});
+  if (!j.ok) throw new Error(`auth.test: ${j.error}`);
+  return (teamIdCache = j.team_id);
+}
+
+/** users.info đầy đủ (cho isMember). null nếu lỗi. */
+export async function userInfo(uid: string): Promise<any | null> {
+  const j = await call("bot", "users.info", { user: uid });
+  return j.ok ? j.user : null;
+}
+
+/** Trả lời khách: có blocks (bảng) thì botPostBlocks, Slack từ chối thì rơi về chữ. */
+export async function replyGuest(channel: string, msg: { text: string; blocks?: unknown[] }, threadTs?: string): Promise<void> {
+  if (msg.blocks) {
+    try {
+      return await botPostBlocks(channel, msg.text, msg.blocks, threadTs);
+    } catch (e) {
+      console.error(`replyGuest blocks lỗi (${(e as Error).message}) — gửi dạng chữ`);
+    }
+  }
+  await botPost(channel, msg.text, threadTs);
+}
+

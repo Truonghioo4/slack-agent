@@ -46,6 +46,21 @@ export interface ScheduleConfig {
   nudgeAfterHours: number;
 }
 
+/** Người khác trong workspace nói chuyện với bot (spec 2026-10-02-guest-access). Tắt mặc định. */
+export interface GuestConfig {
+  enabled: boolean;
+  dir: string; // sandbox của agent khách — PHẢI nằm ngoài repo bot và brain
+  repos: string[]; // repo khách được đọc (tuyệt đối)
+  channels: string[]; // kênh nhận tag; DM bot luôn nhận
+  allowUsers: string[]; // rỗng = mọi member; có giá trị = chỉ những user này (mở dần)
+  perUserHour: number;
+  perUserDay: number;
+  totalDay: number;
+  maxChars: number;
+  timeoutMin: number;
+  redact: string[]; // chuỗi không bao giờ được xuất hiện trong câu trả lời (email chủ…)
+}
+
 export interface BotConfig {
   owner: OwnerConfig;
   bot: BotConfigIdentity;
@@ -53,6 +68,7 @@ export interface BotConfig {
   workspace: WorkspaceConfig;
   paths: PathsConfig;
   schedule: ScheduleConfig;
+  guest: GuestConfig;
 }
 
 const TOOL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -82,6 +98,19 @@ const DEFAULT_CONFIG: BotConfig = {
     businessStart: "08:30",
     businessEnd: "17:30",
     nudgeAfterHours: 24,
+  },
+  guest: {
+    enabled: false,
+    dir: resolve(process.env.HOME || "/tmp", ".slack-bot-guest"),
+    repos: [],
+    channels: [],
+    allowUsers: [],
+    perUserHour: 5,
+    perUserDay: 10,
+    totalDay: 50,
+    maxChars: 2000,
+    timeoutMin: 3,
+    redact: [],
   },
 };
 
@@ -157,6 +186,9 @@ function normalizeConfig(value: unknown): BotConfig {
   const workspace = objectValue(raw.workspace);
   const paths = objectValue(raw.paths);
   const schedule = objectValue(raw.schedule);
+  const guest = objectValue(raw.guest);
+  const strings = (v: unknown, fb: string[]) =>
+    Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]).filter((x) => x.trim()) : fb;
 
   return {
     owner: {
@@ -191,6 +223,19 @@ function normalizeConfig(value: unknown): BotConfig {
       businessStart: timeValue(schedule.businessStart, base.schedule.businessStart),
       businessEnd: timeValue(schedule.businessEnd, base.schedule.businessEnd),
       nudgeAfterHours: positiveNumberValue(schedule.nudgeAfterHours, base.schedule.nudgeAfterHours),
+    },
+    guest: {
+      enabled: guest.enabled === true,
+      dir: typeof guest.dir === "string" && guest.dir.trim() ? resolve(guest.dir.replace(/^~/, process.env.HOME || "")) : base.guest.dir,
+      repos: strings(guest.repos, base.guest.repos).map((r) => resolve(r.replace(/^~/, process.env.HOME || ""))),
+      channels: strings(guest.channels, base.guest.channels),
+      allowUsers: strings(guest.allowUsers, base.guest.allowUsers),
+      perUserHour: positiveNumberValue(guest.perUserHour, base.guest.perUserHour),
+      perUserDay: positiveNumberValue(guest.perUserDay, base.guest.perUserDay),
+      totalDay: positiveNumberValue(guest.totalDay, base.guest.totalDay),
+      maxChars: positiveNumberValue(guest.maxChars, base.guest.maxChars),
+      timeoutMin: positiveNumberValue(guest.timeoutMin, base.guest.timeoutMin),
+      redact: strings(guest.redact, base.guest.redact),
     },
   };
 }
