@@ -4,8 +4,9 @@
 // Hermes KHÔNG giữ token Slack: muốn nhắn ra ngoài thì trả khối ```draft``` — bot tách thành nháp.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { getSecrets } from "./secrets.ts";
 
 export const HERMES_URL = process.env.HERMES_API_URL || "http://127.0.0.1:8642/v1";
@@ -108,10 +109,23 @@ export function hintRev(configYaml: string): string {
 
 const HERMES_CONFIG = process.env.HERMES_CONFIG_PATH || `${homedir()}/.hermes/config.yaml`;
 // .hermes.md của brain cũng nằm trong system prompt → đổi nó cũng phải sang conversation mới.
-const HERMES_CONTEXT = `${process.env.BRAIN_DIR || `${homedir()}/Workspaces/MyOwnBrain`}/.hermes.md`;
+const BRAIN = process.env.BRAIN_DIR || `${homedir()}/Workspaces/MyOwnBrain`;
+const HERMES_CONTEXT = `${BRAIN}/.hermes.md`;
 const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf-8") : "");
+
+/** Nội dung mọi `memory/*.md` của brain, nối theo tên file. Hermes đọc memory một lần đầu hội thoại rồi giữ
+ *  trong ngữ cảnh → memory đổi mà giữ tên hội thoại cũ thì bot vẫn làm theo bản cũ (đo 2026-10-05). */
+export function memoryText(dir = `${BRAIN}/memory`): string {
+  if (!existsSync(dir)) return "";
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .map((f) => f + "\n" + read(join(dir, f)))
+    .join("\n");
+}
+
 const currentRev = () => {
-  const parts = hintRev(read(HERMES_CONFIG)) + read(HERMES_CONTEXT);
+  const parts = hintRev(read(HERMES_CONFIG)) + read(HERMES_CONTEXT) + memoryText();
   return parts ? createHash("sha1").update(parts).digest("hex").slice(0, 6) : "";
 };
 

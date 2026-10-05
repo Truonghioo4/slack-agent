@@ -1,5 +1,8 @@
 import { test, expect } from "bun:test";
-import { conversationName, extractDrafts, hintRev, responseText } from "./hermes.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { conversationName, extractDrafts, hintRev, memoryText, responseText } from "./hermes.ts";
 
 test("responseText: ưu tiên output_text, bỏ commentary", () => {
   expect(responseText({ output_text: " xin chào " })).toBe("xin chào");
@@ -29,6 +32,22 @@ test("extractDrafts: khối sai định dạng bị loại, không đoán đích
     expect(r.drafts).toEqual([]);
     expect(r.rejected).toBe(1);
   }
+});
+
+test("memoryText: đổi khi memory đổi, chỉ lấy .md, thư mục thiếu → rỗng", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mem-"));
+  try {
+    writeFileSync(join(dir, "a.md"), "một");
+    writeFileSync(join(dir, "ghi-chu.txt"), "bỏ qua");
+    const before = memoryText(dir);
+    expect(before).toContain("một");
+    expect(before).not.toContain("bỏ qua");
+    writeFileSync(join(dir, "a.md"), "hai");
+    expect(memoryText(dir)).not.toBe(before);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+  expect(memoryText(join(tmpdir(), "khong-ton-tai-memory"))).toBe("");
 });
 
 test("extractDrafts: không có khối → nguyên văn", () => {
