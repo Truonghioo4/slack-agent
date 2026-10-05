@@ -836,7 +836,8 @@ async function guest() {
   // Tổng kết cuối ngày cho chủ (sau giờ làm), 1 lần/ngày.
   const today = todayStr();
   const nowVN = new Date().toLocaleTimeString("en-GB", { timeZone: config.schedule.tz, hour12: false }).slice(0, 5);
-  if (nowVN >= config.schedule.businessEnd && s.digestDay !== today) {
+  const workday = config.schedule.businessDays.includes(new Date(new Date().toLocaleString("en-US", { timeZone: config.schedule.tz })).getDay());
+  if (workday && nowVN >= config.schedule.businessEnd && s.digestDay !== today) {
     s.digestDay = today;
     saveGuestState(GUEST_STATE, s);
     const todays = readGuestLog(GUEST_LOG).filter(

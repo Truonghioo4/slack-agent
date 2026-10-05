@@ -64,12 +64,12 @@ export const JOBS: Job[] = [
   { name: "hermes", args: [HERMES, "gateway", "run"], keepAlive: 30, cwd: existsSync(`${BRAIN}/.hermes.md`) ? BRAIN : undefined },
   { name: "snapshot", args: [BUN, "run", "runner.ts", "snapshot"], calendar: every([0, 15, 30, 45]) },
   { name: "mentions", args: [BUN, "run", "runner.ts", "mentions"], calendar: every([0, 30]) },
-  { name: "memsync", args: [BUN, "run", "runner.ts", "memsync"], calendar: every([20], [8]) },
+  { name: "memsync", args: [BUN, "run", "runner.ts", "memsync"], calendar: every([20], [8], WEEKDAYS) }, // T7/CN chủ nghỉ — không báo (2026-10-03)
   { name: "brief", args: [BUN, "run", "runner.ts", "brief"], calendar: every([30], [8], WEEKDAYS) },
   { name: "report", args: [BUN, "run", "runner.ts", "report"], calendar: every([30], [17], WEEKDAYS) },
   { name: "nudge", args: [BUN, "run", "runner.ts", "nudge"], calendar: every([0, 30], [8, 9, 10, 11, 12, 13, 14, 15, 16, 17], WEEKDAYS) },
-  { name: "digest", args: [BUN, "run", "runner.ts", "digest"], calendar: every([45], [8]) },
-  { name: "checklist", args: [BUN, "run", "runner.ts", "checklist"], calendar: every([0], [18]) },
+  { name: "digest", args: [BUN, "run", "runner.ts", "digest"], calendar: every([45], [8], WEEKDAYS) },
+  { name: "checklist", args: [BUN, "run", "runner.ts", "checklist"], calendar: every([0], [18], WEEKDAYS) },
 ];
 
 export const label = (j: Job) => `com.work.${SLUG}.${j.name}`;
