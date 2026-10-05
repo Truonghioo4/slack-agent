@@ -1,6 +1,6 @@
 // Luật cảnh báo trên snapshot (spec 2026-10-01 §alerts) — hàm thuần, state ở data/alerts.json.
 // Chỉ báo khi trạng thái ĐỔI (mới xuất hiện hoặc leo bậc), cooldown 12h mỗi khoá, quiet hours
-// 22:00–07:00 (trừ pipeline fail). Lần chạy đầu chỉ chốt mốc, không báo — chống burst khi deploy.
+// 22:00–07:00 và ngày nghỉ (trừ pipeline fail, máy crit). Lần chạy đầu chỉ chốt mốc, không báo — chống burst khi deploy.
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from "fs";
 import { dirname } from "path";
@@ -59,11 +59,22 @@ export function inQuietHours(now: number): boolean {
   return h >= QUIET_FROM || h < QUIET_TO;
 }
 
-/** Trả cảnh báo cần báo NGAY và state mới. Không đụng I/O. */
-export function evaluate(items: Item[], prev: AlertState, now: number): { fire: Alert[]; next: AlertState } {
+/** Ngày chủ nghỉ (mặc định T7/CN theo schedule.businessDays) — chủ chốt 2026-10-03: cuối tuần không báo. */
+export function isOffDay(now: number, workdays = loadConfig().schedule.businessDays): boolean {
+  return !workdays.includes(new Date(now).getDay());
+}
+
+/** Trả cảnh báo cần báo NGAY và state mới. Không đụng I/O. `failed` = nguồn lấy lỗi lượt này: item của
+ *  nguồn đó vắng mặt KHÔNG có nghĩa là hết vượt mức. */
+export function evaluate(
+  items: Item[],
+  prev: AlertState,
+  now: number,
+  opts: { failed?: string[]; workdays?: number[] } = {}
+): { fire: Alert[]; next: AlertState } {
   const next: AlertState = { version: 1, seeded: true, keys: {} };
   const fire: Alert[] = [];
-  const quiet = inQuietHours(now);
+  const quiet = inQuietHours(now) || isOffDay(now, opts.workdays);
   for (const a of items.flatMap((it) => candidates(it, now))) {
     const old = prev.keys[a.key];
     const changed = !old || old.state !== a.state;
@@ -82,8 +93,11 @@ export function evaluate(items: Item[], prev: AlertState, now: number): { fire: 
   }
   // Khoá không còn vượt mức: GIỮ mốc tới hết cooldown rồi mới bỏ. Bỏ ngay thì chỉ số dao động quanh
   // ngưỡng (đĩa 29G↔30G, swap 1.9↔2.1G) báo lại mỗi 15' — đo 2026-10-01: 3 lần trong 45'.
+  // Nguồn lấy lỗi (mạng chập): giữ nguyên khoá của nó dù quá cooldown — đo 2026-10-03: GitLab lỗi 1 nhịp
+  // lúc 22:45 làm rơi khoá "MR !370 im", nhịp sau MR hiện lại thành cảnh báo MỚI, báo lặp 07:00 Chủ nhật.
+  const failed = new Set(opts.failed ?? []);
   for (const [key, old] of Object.entries(prev.keys)) {
-    if (!next.keys[key] && now - old.firedAt < COOLDOWN_MS) next.keys[key] = old;
+    if (!next.keys[key] && (now - old.firedAt < COOLDOWN_MS || failed.has(key.split(":")[0]))) next.keys[key] = old;
   }
   return { fire, next };
 }

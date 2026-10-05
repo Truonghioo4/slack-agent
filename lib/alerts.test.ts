@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { candidates, evaluate, inQuietHours, COOLDOWN_MS, type AlertState } from "./alerts.ts";
+import { candidates, evaluate, inQuietHours, isOffDay, COOLDOWN_MS, type AlertState } from "./alerts.ts";
 import type { Item } from "./sources/types.ts";
 
 const noon = new Date(2026, 9, 1, 12, 0).getTime(); // T5 12:00
@@ -80,4 +80,29 @@ test("machine: warn bị hoãn ban đêm, crit vẫn báo", () => {
   const m = (status: string): Item => ({ source: "machine", kind: "machine.disk", id: "disk", title: "đĩa", url: "", waitingOn: "me", status, updatedAt: night });
   expect(evaluate([m("warn")], seeded, night).fire).toEqual([]);
   expect(evaluate([m("crit")], seeded, night).fire.map((a) => a.type)).toEqual(["machine"]);
+});
+
+const WD = [1, 2, 3, 4, 5];
+const sat = new Date(2026, 9, 3, 9, 0).getTime(); // T7 09:00
+const mon = new Date(2026, 9, 5, 9, 0).getTime(); // T2 09:00
+const staleMr: Item = { ...base, source: "gitlab", kind: "mr.mine", id: "348!370", updatedAt: noon - 5 * 86400_000 };
+
+test("isOffDay: T7/CN nghỉ, T2 làm", () => {
+  expect(isOffDay(sat, WD)).toBe(true);
+  expect(isOffDay(mon, WD)).toBe(false);
+});
+
+test("ngày nghỉ: hoãn MR im, nhưng pipeline fail vẫn báo; sang T2 mới báo MR", () => {
+  const r = evaluate([staleMr, pipe], seeded, sat, { workdays: WD });
+  expect(r.fire.map((a) => a.type)).toEqual(["pipeline"]);
+  expect(evaluate([staleMr], r.next, mon, { workdays: WD }).fire.map((a) => a.type)).toEqual(["stale"]);
+});
+
+test("nguồn lấy lỗi: giữ khoá quá cooldown → MR hiện lại không thành cảnh báo mới", () => {
+  const r1 = evaluate([staleMr], seeded, mon, { workdays: WD });
+  expect(r1.fire).toHaveLength(1);
+  const later = mon + COOLDOWN_MS + 3600_000;
+  const r2 = evaluate([], r1.next, later, { failed: ["gitlab"], workdays: WD }); // GitLab lỗi 1 nhịp
+  expect(Object.keys(r2.next.keys)).toEqual(["gitlab:348!370:stale"]);
+  expect(evaluate([staleMr], r2.next, later + 900_000, { workdays: WD }).fire).toEqual([]);
 });

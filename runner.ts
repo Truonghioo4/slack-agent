@@ -854,7 +854,9 @@ async function snapshot() {
   saveSnapshot(snap);
   log(`snapshot (${Math.round((Date.now() - NOW) / 1000)}s, 429×${RATE_LIMITED}) — ${snap.sources.map((r) => `${r.source}:${r.ok ? r.items.length : `LỖI ${r.error}`}`).join(" · ")}`);
   const prev = loadAlerts();
-  const { fire, next } = evaluateAlerts(snap.sources.flatMap((r) => r.items), prev, NOW);
+  const { fire, next } = evaluateAlerts(snap.sources.flatMap((r) => r.items), prev, NOW, {
+    failed: snap.sources.filter((r) => !r.ok).map((r) => r.source),
+  });
   saveAlerts(next);
   if (fire.length) await postToOwner(renderAlerts(fire));
   const urgent = fire.filter(isUrgent);
