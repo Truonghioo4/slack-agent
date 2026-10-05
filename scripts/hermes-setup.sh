@@ -130,14 +130,17 @@ fi
 # Plugin dọn câu trả lời (gom link nguồn, bỏ in đậm thừa) — luật trình bày làm bằng code, không chờ model nghe lời.
 mkdir -p "$HOME/.hermes/plugins"
 ln -sfn "$REPO/hermes/plugins/tidy-replies" "$HOME/.hermes/plugins/tidy-replies"
+# read_url: đọc trang web trên máy — web_extract (Codex) chỉ search, không đọc được URL.
+ln -sfn "$REPO/hermes/plugins/read-url" "$HOME/.hermes/plugins/read-url"
 (cd "$SRC" && "$HPY_ALL" - <<'PY'
 import sys
 sys.path.insert(0, ".")
 from hermes_cli.config import read_user_config_raw, save_config
 cfg = read_user_config_raw()
 en = cfg.setdefault("plugins", {}).setdefault("enabled", [])
-if "tidy-replies" not in en:
-    en.append("tidy-replies")
+for name in ("tidy-replies", "read-url"):
+    if name not in en:
+        en.append(name)
 save_config(cfg)
 PY
 )

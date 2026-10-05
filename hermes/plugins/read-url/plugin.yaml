@@ -1,0 +1,6 @@
+name: read-url
+version: 1.0.0
+description: "Đọc nội dung một trang web ngay trên máy (stdlib, không cần API key) — web_extract của Codex chỉ search, không đọc được URL."
+author: "slack-bot-assistant"
+provides_tools:
+  - read_url
