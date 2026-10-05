@@ -1,16 +1,14 @@
 // Luật cảnh báo trên snapshot (spec 2026-10-01 §alerts) — hàm thuần, state ở data/alerts.json.
-// Chỉ báo khi trạng thái ĐỔI (mới xuất hiện hoặc leo bậc), cooldown 12h mỗi khoá, quiet hours
-// 22:00–07:00 và ngày nghỉ (trừ pipeline fail, máy crit). Lần chạy đầu chỉ chốt mốc, không báo — chống burst khi deploy.
+// Chỉ 2 loại: pipeline fail, deadline. Chỉ báo khi trạng thái ĐỔI (mới xuất hiện hoặc leo bậc), cooldown 12h
+// mỗi khoá, quiet hours 22:00–07:00 và ngày nghỉ (trừ pipeline fail). Lần chạy đầu chỉ chốt mốc, không báo — chống burst khi deploy.
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from "fs";
 import { dirname } from "path";
 import { loadConfig } from "./config.ts";
-import { businessDays } from "./sources/jira.ts";
 import type { Item } from "./sources/types.ts";
 
 const DATA_PATH = process.env.BOT_ALERTS_PATH || `${loadConfig().paths.dataDir}/alerts.json`;
 export const COOLDOWN_MS = 12 * 3600_000;
-export const STALE_DAYS = 2;
 const QUIET_FROM = 22;
 const QUIET_TO = 7;
 
@@ -22,34 +20,22 @@ export interface AlertState {
 
 export interface Alert {
   key: string;
-  type: "pipeline" | "stale" | "blocker" | "deadline" | "sla" | "machine";
+  type: "pipeline" | "deadline";
   state: string;
   item: Item;
   label: string;
 }
 
-/** Mọi cảnh báo ĐANG đúng với 1 item (chưa xét đã báo hay chưa). */
+/** Mọi cảnh báo ĐANG đúng với 1 item (chưa xét đã báo hay chưa). Chủ chốt 2026-10-05: chỉ còn pipeline fail
+ *  và deadline — máy/MR im/blocker/SLA bỏ (máy vẫn hiện ở brief, MR/task ở brief + report). */
 export function candidates(it: Item, now: number): Alert[] {
   const out: Alert[] = [];
   const add = (type: Alert["type"], state: string, label: string) => out.push({ key: `${it.source}:${it.id}:${type}`, type, state, item: it, label });
 
   if (it.kind === "pipeline.failed") add("pipeline", "failed", "pipeline fail");
-  if (it.source === "machine") add("machine", it.status ?? "warn", "máy vượt mức guide");
-  if ((it.kind === "mr.mine" || it.kind === "mr.review") && businessDays(it.updatedAt, now) >= STALE_DAYS)
-    add("stale", "stale", it.kind === "mr.review" ? `MR chờ anh review ≥${STALE_DAYS} ngày` : `MR im ≥${STALE_DAYS} ngày`);
-  if (it.source === "jira") {
-    if (/^(Doing|In Progress)$/.test(it.status ?? "") && businessDays(it.updatedAt, now) >= STALE_DAYS)
-      add("stale", "stale", `task đang làm không cập nhật ≥${STALE_DAYS} ngày`);
-    if (it.waitingOn?.startsWith("blocked by")) add("blocker", "blocked", it.waitingOn);
-    else if (/^(Highest|Blocker)$/.test(it.priority ?? "")) add("blocker", "highest", `priority ${it.priority}`);
-  }
   if (it.dueAt && it.waitingOn === "me") {
     if (it.dueAt < now) add("deadline", "overdue", "quá deadline");
     else if (it.dueAt - now < 24 * 3600_000) add("deadline", "due24h", "deadline < 24h");
-  }
-  if (typeof it.slaPct === "number" && it.waitingOn === "me") {
-    if (it.slaPct >= 100) add("sla", "sla100", `SLA ${it.slaPct}%`);
-    else if (it.slaPct >= 80) add("sla", "sla80", `SLA ${it.slaPct}%`);
   }
   return out;
 }
@@ -79,8 +65,8 @@ export function evaluate(
     const old = prev.keys[a.key];
     const changed = !old || old.state !== a.state;
     const cooled = !old || now - old.firedAt >= COOLDOWN_MS;
-    // pipeline fail và máy ở mức crit (sắp ngủ / hết đĩa / swap nặng) báo cả đêm: để sáng là agent đã chết
-    const deferred = quiet && a.type !== "pipeline" && !(a.type === "machine" && a.state === "crit");
+    // pipeline fail báo cả đêm và ngày nghỉ; deadline đợi giờ làm
+    const deferred = quiet && a.type !== "pipeline";
     if (prev.seeded && changed && cooled && !deferred) {
       fire.push(a);
       next.keys[a.key] = { state: a.state, firedAt: now };
@@ -103,7 +89,7 @@ export function evaluate(
 }
 
 export function render(alerts: Alert[]): string {
-  const icon: Record<Alert["type"], string> = { pipeline: "🔴", stale: "🐢", blocker: "⛔", deadline: "⏰", sla: "📉", machine: "🖥️" };
+  const icon: Record<Alert["type"], string> = { pipeline: "🔴", deadline: "⏰" };
   const lines = alerts.map((a) => `${icon[a.type]} *${a.label}* — ${a.item.url ? `<${a.item.url}|${a.item.title}>` : a.item.title}`);
   return `🚨 *Cảnh báo* (${alerts.length})\n${lines.join("\n")}`;
 }

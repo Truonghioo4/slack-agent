@@ -9,9 +9,9 @@ test("telegramTarget: cần token + user id số", () => {
   expect(telegramTarget("TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_ALLOWED_USERS=@me\n")).toBeNull();
 });
 
-test("isUrgent: pipeline, máy crit, quá hạn — còn lại thì không", () => {
+test("isUrgent: pipeline, quá hạn — còn lại thì không", () => {
   const a = (type: Alert["type"], state: string) => ({ type, state }) as Alert;
-  expect([a("pipeline", "failed"), a("machine", "crit"), a("deadline", "overdue")].every(isUrgent)).toBe(true);
+  expect([a("pipeline", "failed"), a("deadline", "overdue")].every(isUrgent)).toBe(true);
   expect([a("machine", "warn"), a("deadline", "due24h"), a("stale", "stale"), a("sla", "sla100")].some(isUrgent)).toBe(false);
 });
 

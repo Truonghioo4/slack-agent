@@ -19,11 +19,16 @@ test("candidates: đang chờ người khác thì không báo deadline/SLA", () 
   expect(candidates({ ...due, waitingOn: "tester", slaPct: 300 }, noon)).toEqual([]);
 });
 
-test("candidates: MR im ≥2 ngày làm việc, task Doing không cập nhật", () => {
+test("candidates: máy, MR im, task Doing lâu, blocker, SLA không còn là cảnh báo", () => {
   const old = noon - 5 * 86400_000;
-  expect(candidates({ ...base, source: "gitlab", kind: "mr.mine", id: "1!2", updatedAt: old }, noon)[0].type).toBe("stale");
-  expect(candidates({ ...due, dueAt: undefined, status: "Doing", updatedAt: old }, noon)[0].type).toBe("stale");
-  expect(candidates({ ...due, dueAt: undefined, status: "To Do", updatedAt: old }, noon)).toEqual([]);
+  for (const it of [
+    { ...base, source: "machine", kind: "machine.disk", id: "disk", status: "crit", waitingOn: "me" },
+    { ...base, source: "gitlab", kind: "mr.mine", id: "1!2", updatedAt: old },
+    { ...due, dueAt: undefined, status: "Doing", updatedAt: old },
+    { ...due, dueAt: undefined, priority: "Highest", waitingOn: "blocked by SB-2" },
+    { ...due, dueAt: undefined, slaPct: 150 },
+  ] as Item[])
+    expect(candidates(it, noon)).toEqual([]);
 });
 
 test("evaluate: lần đầu chỉ chốt mốc, không báo", () => {
@@ -56,12 +61,12 @@ test("evaluate: hết vấn đề rồi tái phát — trong cooldown thì im, q
   expect(evaluate([pipe], r3.next, noon + COOLDOWN_MS + 2).fire.length).toBe(1);
 });
 
-test("evaluate: chỉ số dao động quanh ngưỡng không báo lặp", () => {
-  const disk = (status: string): Item => ({ source: "machine", kind: "machine.disk", id: "disk", title: "đĩa", url: "", waitingOn: "me", status, updatedAt: noon });
-  let st = evaluate([disk("warn")], seeded, noon).next;
+test("evaluate: deadline dao động (có/không trong snapshot) không báo lặp", () => {
+  const d = { ...due, dueAt: noon + 3600_000 };
+  let st = evaluate([d], seeded, noon).next;
   let fired = 0;
   for (let i = 1; i <= 6; i++) {
-    const r = evaluate(i % 2 ? [] : [disk("warn")], st, noon + i * 15 * 60_000);
+    const r = evaluate(i % 2 ? [] : [d], st, noon + i * 15 * 60_000);
     fired += r.fire.length;
     st = r.next;
   }
@@ -76,33 +81,27 @@ test("evaluate: quiet hours hoãn deadline, pipeline vẫn báo; sáng ra deadli
   expect(evaluate([pipe, { ...due, dueAt: morning + 3600_000 }], r.next, morning).fire.map((a) => a.type)).toEqual(["deadline"]);
 });
 
-test("machine: warn bị hoãn ban đêm, crit vẫn báo", () => {
-  const m = (status: string): Item => ({ source: "machine", kind: "machine.disk", id: "disk", title: "đĩa", url: "", waitingOn: "me", status, updatedAt: night });
-  expect(evaluate([m("warn")], seeded, night).fire).toEqual([]);
-  expect(evaluate([m("crit")], seeded, night).fire.map((a) => a.type)).toEqual(["machine"]);
-});
-
 const WD = [1, 2, 3, 4, 5];
 const sat = new Date(2026, 9, 3, 9, 0).getTime(); // T7 09:00
 const mon = new Date(2026, 9, 5, 9, 0).getTime(); // T2 09:00
-const staleMr: Item = { ...base, source: "gitlab", kind: "mr.mine", id: "348!370", updatedAt: noon - 5 * 86400_000 };
+const dueMon: Item = { ...due, id: "SB-370", dueAt: new Date(2026, 9, 5, 18, 0).getTime() }; // hạn 18:00 T2
 
 test("isOffDay: T7/CN nghỉ, T2 làm", () => {
   expect(isOffDay(sat, WD)).toBe(true);
   expect(isOffDay(mon, WD)).toBe(false);
 });
 
-test("ngày nghỉ: hoãn MR im, nhưng pipeline fail vẫn báo; sang T2 mới báo MR", () => {
-  const r = evaluate([staleMr, pipe], seeded, sat, { workdays: WD });
+test("ngày nghỉ: hoãn deadline, pipeline fail vẫn báo; sang T2 mới báo deadline", () => {
+  const r = evaluate([{ ...dueMon, dueAt: sat + 3600_000 }, pipe], seeded, sat, { workdays: WD });
   expect(r.fire.map((a) => a.type)).toEqual(["pipeline"]);
-  expect(evaluate([staleMr], r.next, mon, { workdays: WD }).fire.map((a) => a.type)).toEqual(["stale"]);
+  expect(evaluate([dueMon], r.next, mon, { workdays: WD }).fire.map((a) => a.type)).toEqual(["deadline"]);
 });
 
-test("nguồn lấy lỗi: giữ khoá quá cooldown → MR hiện lại không thành cảnh báo mới", () => {
-  const r1 = evaluate([staleMr], seeded, mon, { workdays: WD });
+test("nguồn lấy lỗi: giữ khoá quá cooldown → item hiện lại không thành cảnh báo mới", () => {
+  const r1 = evaluate([dueMon], seeded, mon, { workdays: WD });
   expect(r1.fire).toHaveLength(1);
   const later = mon + COOLDOWN_MS + 3600_000;
-  const r2 = evaluate([], r1.next, later, { failed: ["gitlab"], workdays: WD }); // GitLab lỗi 1 nhịp
-  expect(Object.keys(r2.next.keys)).toEqual(["gitlab:348!370:stale"]);
-  expect(evaluate([staleMr], r2.next, later + 900_000, { workdays: WD }).fire).toEqual([]);
+  const r2 = evaluate([], r1.next, later, { failed: ["jira"], workdays: WD }); // Jira lỗi 1 nhịp
+  expect(Object.keys(r2.next.keys)).toEqual(["jira:SB-370:deadline"]);
+  expect(evaluate([dueMon], r2.next, later + 900_000, { workdays: WD }).fire).toEqual([]);
 });
