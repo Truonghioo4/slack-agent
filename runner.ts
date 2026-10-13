@@ -13,7 +13,6 @@
 //   brief      : 08:30 T2-T6 — morning brief 6 mục vào DM
 //   memsync    : 08:20 — mục mới trong MEMORY.md của Hermes → nháp [CHỜ DUYỆT] ghi vào brain
 //   health     : in 1 dòng sức khoẻ máy theo guide user-work §6 (RAM/swap/đĩa/load/pmset)
-//   report     : 17:30 T2-T6 — daily report 7 mục → NHÁP đăng #team (chủ duyệt mới đăng)
 //   nudge      : giờ hành chính — việc chủ giao mà 24h chưa ai hồi âm → soạn NHÁP câu nhắc
 //   scan       : dry-run (chỉ phân luồng + in, KHÔNG execute/ack/save)
 //
@@ -95,19 +94,9 @@ import {
 } from "./lib/guest.ts";
 import { collectAll, saveSnapshot, loadSnapshot, SNAPSHOT_PATH, type Snapshot } from "./lib/snapshot.ts";
 import { evaluate as evaluateAlerts, render as renderAlerts, load as loadAlerts, save as saveAlerts } from "./lib/alerts.ts";
-import { collectActivity } from "./lib/sources/activity.ts";
 import { readHealth, healthLine } from "./lib/sources/machine.ts";
 import { runClaude, runGuestClaude } from "./lib/llm.ts";
-import {
-  templateBrief,
-  templateReport,
-  briefPrompt,
-  reportPrompt,
-  hasAllSections,
-  BRIEF_SECTIONS,
-  machineNote,
-  REPORT_SECTIONS,
-} from "./lib/briefFormat.ts";
+import { templateBrief, briefPrompt, hasAllSections, BRIEF_SECTIONS, machineNote } from "./lib/briefFormat.ts";
 import {
   renderDigest,
   parseOwnerCommand,
@@ -865,7 +854,7 @@ async function snapshot() {
   log(`alerts — ${prev.seeded ? `${fire.length} cảnh báo mới` : "lần đầu: chốt mốc, không báo"}`);
 }
 
-/** Snapshot mới (≤ 20'), không thì gom lại ngay — brief/report không dựng trên dữ liệu cũ. */
+/** Snapshot mới (≤ 20'), không thì gom lại ngay — brief không dựng trên dữ liệu cũ. */
 async function freshSnapshot(): Promise<Snapshot> {
   const snap = loadSnapshot();
   if (snap && NOW - snap.at < 20 * 60_000) return snap;
@@ -891,20 +880,6 @@ async function brief() {
   const machine = machineNote(snap); // bản LLM không chắc giữ dòng máy — nối lại nếu thiếu
   await postToOwner(machine && !withHead.includes("🖥️") ? withHead + machine : withHead);
   log("brief — đã gửi");
-}
-
-async function report() {
-  if (!config.channels.team) {
-    log("report — chưa cấu hình channels.team, bỏ qua");
-    return;
-  }
-  const snap = await freshSnapshot();
-  const act = await collectActivity(new Date(NOW));
-  const tpl = templateReport(snap, act, NOW);
-  const text = await compose(reportPrompt(snap, act, ownerName, tpl), tpl, REPORT_SECTIONS);
-  await proposeDrafts([{ target: { channel: config.channels.team, label: "daily report → nhóm team" }, text }], "report",
-    `📝 *Nháp daily report* — ${addressOwner} duyệt thì ${selfRef} đăng vào nhóm`);
-  log("report — đã trình nháp");
 }
 
 // ==================== PROPOSE: Hermes (Telegram) đẩy nháp sang DM Slack ====================
@@ -1139,7 +1114,6 @@ try {
   else if (cmd === "guest") await guest();
   else if (cmd === "snapshot") await snapshot();
   else if (cmd === "brief") await brief();
-  else if (cmd === "report") await report();
   else if (cmd === "memsync") await memsync();
   else if (cmd === "propose") await propose();
   else if (cmd === "health") console.log(healthLine(await readHealth())); // bài test 5 của guide user-work
@@ -1147,7 +1121,7 @@ try {
   else if (cmd === "scan") await scanOnly();
   else if (cmd === "seed") await seed();
   else {
-    console.error(`Unknown command: ${cmd} (heartbeat|digest|checklist|mentions|inbox|bridge|guest|snapshot|brief|report|memsync|propose|health|nudge|scan|seed)`);
+    console.error(`Unknown command: ${cmd} (heartbeat|digest|checklist|mentions|inbox|bridge|guest|snapshot|brief|memsync|propose|health|nudge|scan|seed)`);
     process.exit(1);
   }
 } catch (e) {

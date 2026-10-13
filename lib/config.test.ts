@@ -90,3 +90,18 @@ test("validateConfig báo đúng các field bắt buộc còn thiếu", () => {
   config.owner.name = "Linh";
   expect(validateConfig(config).map((problem) => problem.field)).not.toContain("owner.name");
 });
+
+test("config cũ còn channels.team vẫn nạp được, kênh team không còn trong config", () => {
+  const dir = mkdtempSync("/tmp/elon-config-");
+  const path = join(dir, "bot.jsonc");
+  try {
+    writeFileSync(path, '{ "channels": { "digest": "C1", "team": "C_TEAM" } }');
+    withConfig(path, () => {
+      const config = loadConfig();
+      expect(config.channels.digest).toBe("C1");
+      expect(config.channels).not.toHaveProperty("team");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

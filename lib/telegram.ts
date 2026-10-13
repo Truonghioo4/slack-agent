@@ -1,4 +1,4 @@
-// Đẩy cảnh báo GẤP sang Telegram (chủ chọn 2026-10-01: brief/report vẫn ở Slack, Telegram chỉ nhận thứ
+// Đẩy cảnh báo GẤP sang Telegram (chủ chọn 2026-10-01: brief vẫn ở Slack, Telegram chỉ nhận thứ
 // cần điện thoại reo). Đi qua `hermes send` — dùng lại token Telegram của Hermes, không LLM, không gateway.
 // Telegram chưa cấu hình (thiếu TELEGRAM_BOT_TOKEN/ALLOWED_USERS trong ~/.hermes/.env) → bỏ qua im lặng.
 

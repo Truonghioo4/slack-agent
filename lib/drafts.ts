@@ -11,7 +11,7 @@ export const DRAFT_TTL_MS = 24 * 3600_000;
 
 export interface DraftTarget {
   channel: string;
-  threadTs?: string; // rỗng → tin top-level (vd report vào nhóm)
+  threadTs?: string; // rỗng → tin top-level
   label: string; // mô tả đích cho chủ đọc: "a Hưng — thread #team-4"
   permalink?: string;
 }
@@ -23,7 +23,7 @@ export interface Draft {
   kind?: "slack" | "brain-memory"; // rỗng = slack. brain-memory: duyệt thì ghi vào brain, không nhắn Slack
   target: DraftTarget;
   text: string;
-  origin: string; // "nudge" | "inbox" | "report" | "hermes"
+  origin: string; // "nudge" | "inbox" | "hermes"
   createdAt: number;
   status: DraftStatus;
   sentAt?: number;

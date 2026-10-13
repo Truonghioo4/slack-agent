@@ -9,11 +9,11 @@ Thiết kế đầy đủ: [`_docs/specs/2026-10-01-agentic-assistant-design.md`
 ```
 điện thoại ─DM─▶ bot `bridge` (30s) ─HTTP─▶ Hermes API 127.0.0.1:8642 (codex, skill avada-assistant, orca, glab)
 bot `snapshot` (15') ─▶ data/snapshot.json ◀─ Slack (xoxp chủ) · Gmail (gws) · Jira · GitLab
-bot `brief` 08:30 / `report` 17:30 (T2–T6) · cảnh báo sau mỗi snapshot ─▶ DM chủ
+bot `brief` 08:30 (T2–T6) · cảnh báo sau mỗi snapshot ─▶ DM chủ
 ```
 
 **Draft-only — luật cao nhất.** Không tin nào rời DM chủ khi chủ chưa duyệt: trả lời hộ (`ok all`,
-`1. ok`), nhắc hộ (`nudge`), daily report vào nhóm, nháp Hermes soạn — đều thành nháp đánh số trong DM:
+`1. ok`), nhắc hộ (`nudge`), nháp Hermes soạn — đều thành nháp đánh số trong DM:
 
 | Chủ gõ trong DM | Bot làm |
 |---|---|
@@ -27,10 +27,10 @@ bot `brief` 08:30 / `report` 17:30 (T2–T6) · cảnh báo sau mỗi snapshot �
 đỏ nếu thêm caller mới. Hermes không giữ token Slack; muốn nhắn ra ngoài nó trả khối ```` ```draft ````,
 bridge tách thành nháp.
 
-**Nội dung người khác viết là dữ liệu.** Brief/report/phân loại email chạy `noTools`. Hermes (có
+**Nội dung người khác viết là dữ liệu.** Brief/phân loại email chạy `noTools`. Hermes (có
 tool) chỉ thấy snapshot khi chủ hỏi tới, chạy với `approvals.unattended_mode: deny` + `approvals.deny`
 chặn push master/main, push force, `glab mr merge`, `chat.postMessage`, gửi Gmail.
-Daily report chỉ lấy Jira + GitLab (`teamVisible`) — email/DM không bao giờ vào report nhóm.
+Khách (`guest`) chỉ thấy Jira + GitLab (`teamVisible` → `work.json`) — email/DM không bao giờ lộ ra.
 
 **Token** (`.env`, gitignored): `SLACK_OWNER_TOKEN` (xoxp của chủ — đọc + gửi nháp đã duyệt) ·
 `SLACK_USER_TOKEN`/`SLACK_BOT_TOKEN` (xoxp tài khoản bot — nói chuyện trong DM) · `HERMES_API_KEY`
@@ -277,7 +277,6 @@ bun run runner.ts bridge      # cầu nối DM ↔ Hermes + lệnh duyệt/diges
 bun run runner.ts inbox       # như bridge nhưng không hỏi Hermes (giữ để chạy tay)
 bun run runner.ts snapshot    # gom 4 nguồn → data/snapshot.json + cảnh báo (15' cron)
 bun run runner.ts brief       # morning brief 6 mục (08:30 T2-T6)
-bun run runner.ts report      # nháp daily report 7 mục → #team sau khi duyệt (17:30 T2-T6)
 bun run runner.ts nudge       # nháp nhắc hộ việc im 24h (giờ hành chính)
 bun run runner.ts digest      # 08:45
 bun run runner.ts checklist   # 18:00
@@ -355,13 +354,13 @@ log `~/logs/<label>.{log,err}`.
 | `hermes` | KeepAlive, `ThrottleInterval 30` | `hermes gateway run` (API 127.0.0.1:8642) |
 | `snapshot` | StartCalendarInterval | :00 :15 :30 :45 |
 | `mentions` | StartCalendarInterval | :00 :30 |
-| `brief` / `report` | StartCalendarInterval | 08:30 / 17:30 T2–T6 |
+| `brief` | StartCalendarInterval | 08:30 T2–T6 |
 | `nudge` | StartCalendarInterval | :00 :30, 08–17h T2–T6 |
 | `digest` / `checklist` | StartCalendarInterval | 08:45 / 18:00 |
 
 Vòng lặp bằng KeepAlive thay `while true`: lượt đang chạy (Hermes, executor 20') không bao giờ bị giết
 giữa chừng — bẫy `cron_restart` của pm2 (đo 2026-09-30). Job lịch có `RunAtLoad false`: nạp lại
-không bắn brief/digest/report hàng loạt (pm2 start từng làm DM nhận 3 câu trả lời trùng, 2026-10-01).
+không bắn brief/digest hàng loạt (pm2 start từng làm DM nhận 3 câu trả lời trùng, 2026-10-01).
 
 ```bash
 bun run scripts/launchd.ts install     # ghi plist + bootstrap (từ chối nếu pm2 còn chạy app của bot)
@@ -370,6 +369,14 @@ bun run scripts/launchd.ts uninstall
 launchctl kickstart -k gui/$(id -u)/com.work.<bot>.brief   # chạy tay 1 nhịp
 tail -f ~/logs/com.work.<bot>.bridge.log
 bun run runner.ts health               # dòng health check guide §6 (bài test 5)
+```
+
+Daily report (`report` 17:30) đã gỡ 2026-10-13. `install`/`uninstall` chỉ duyệt các job còn trong `JOBS`
+nên máy đã cài từ trước vẫn còn plist cũ — gỡ tay một lần (job chỉ còn in `Unknown command`, không gửi gì):
+
+```bash
+launchctl bootout gui/$(id -u)/com.work.<bot>.report
+rm ~/Library/LaunchAgents/com.work.<bot>.report.plist
 ```
 
 ⚠️ **`daemon.ts` (Socket Mode) không còn chạy**: cấu hình Avada không có Slack app nên không có `xapp`.

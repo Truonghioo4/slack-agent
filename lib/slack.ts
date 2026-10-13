@@ -285,7 +285,7 @@ export async function postThread(channel: string, ts: string, text: string): Pro
 }
 
 /** Gửi AS OWNER (xoxp của chủ). CHỈ được gọi từ lib/draftActions.ts `sendDraft()` — tức sau khi
- *  chủ đã duyệt nháp (luật draft-only, có test bất biến). `ts` rỗng → tin top-level (report vào nhóm).
+ *  chủ đã duyệt nháp (luật draft-only, có test bất biến). `ts` rỗng → tin top-level.
  *  Lợi kèm: xoxp không dính `not_in_channel` ở private channel chủ đã là member. */
 export async function postThreadAsOwner(
   channel: string,
