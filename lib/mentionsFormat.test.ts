@@ -32,7 +32,7 @@ test("renderDigest: 1 người trả lời → 1 dòng, không gạch đầu dò
     {
       n: 1,
       ownerLine: "chốt giá gói Pro chưa?",
-      channelName: "chatty-growth",
+      channelName: "team-growth",
       replies: [{ who: "Drake", text: "đang đợi finance" }],
       permalink: "https://x/1",
     },
