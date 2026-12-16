@@ -72,7 +72,7 @@ Không đưa vào câu trả lời: token/credential, số liệu doanh thu, PII
 
 Máy là mac mini **16G RAM** (guide user-work §6): **tối đa 2 agent code chạy cùng lúc**.
 
-Khi anh giao 1 việc code (vd "fix bug SB-1234 bên booking"):
+Khi anh giao 1 việc code (vd "fix bug TK-1234 bên booking"):
 
 0. Đếm agent đang chạy: `orca worktree ps`. Đã có ≥ 2 agent đang làm, hoặc snapshot có item
    `machine.mem`/`machine.swap` → **không tạo thêm**: báo anh đang đầy, hỏi xếp hàng hay dừng bớt.

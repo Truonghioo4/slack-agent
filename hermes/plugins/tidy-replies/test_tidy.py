@@ -43,7 +43,7 @@ class T(unittest.TestCase):
         self.assertEqual(tidy("Chào anh, em đây."), "Chào anh, em đây.")
 
     def test_id_links_kept(self):
-        self.assertEqual(tidy("• [SB-1](https://jira.example.com/browse/SB-1) xong"), "• [SB-1](https://jira.example.com/browse/SB-1) xong")
+        self.assertEqual(tidy("• [TK-1](https://jira.example.com/browse/TK-1) xong"), "• [TK-1](https://jira.example.com/browse/TK-1) xong")
 
     def test_clean_url(self):
         self.assertEqual(clean_url("https://a.com/p?utm_source=x&id=2#h"), "https://a.com/p?id=2#h")

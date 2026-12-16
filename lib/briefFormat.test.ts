@@ -5,7 +5,7 @@ import { BRIEF_SECTIONS, hasAllSections, templateBrief, teamVisible } from "./br
 const snap = {
   at: 0,
   sources: [
-    { source: "jira", ok: true, items: [{ source: "jira", kind: "issue.assigned", id: "SB-1", title: "Sửa lỗi", url: "u", status: "Doing", waitingOn: "me", updatedAt: 0 }] },
+    { source: "jira", ok: true, items: [{ source: "jira", kind: "issue.assigned", id: "TK-1", title: "Sửa lỗi", url: "u", status: "Doing", waitingOn: "me", updatedAt: 0 }] },
     { source: "gitlab", ok: true, items: [{ source: "gitlab", kind: "mr.mine", id: "!1", title: "MR 1", url: "m", status: "opened", updatedAt: 0 }] },
     { source: "gmail", ok: true, items: [{ source: "gmail", kind: "mail.needs_reply", id: "m1", title: "mail riêng", url: "", waitingOn: "me", updatedAt: 0 }] },
   ],

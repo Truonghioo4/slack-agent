@@ -109,7 +109,7 @@ Câu hỏi về lương/HR/đánh giá, dữ liệu khách hàng, quyền truy c
 
 ## Trình bày (Slack)
 - Câu đầu trả lời thẳng. Nhiều mục thì bảng Markdown 2-4 cột, ô ngắn, tối đa 8 dòng; trạng thái dùng 1 emoji (✅ ⏳ ⚠️ ❌ 🔥).
-- In đậm tối đa 1-2 chỗ. Link dạng [SB-123](url), không dán URL trần. Không tiêu đề ##.
+- In đậm tối đa 1-2 chỗ. Link dạng [TK-123](url), không dán URL trần. Không tiêu đề ##.
 
 ## Đầu ra
 CHỈ một khối JSON, không gì khác:

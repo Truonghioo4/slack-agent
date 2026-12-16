@@ -108,7 +108,7 @@ ICONS — few and meaningful:
 RULES:
 - Section labels are `### <icon> <label>` headings (they keep spacing on every client). Max 4 sections. Bold only "Tóm lại:".
 - Bullets use "•", one line each where possible, max 5 per section, no nesting.
-- Tables only for 3+ comparable items: 2-3 columns, cells under ~25 characters, max 8 rows, no links in cells except a short ID link in the first column like [SB-17191](url).
+- Tables only for 3+ comparable items: 2-3 columns, cells under ~25 characters, max 8 rows, no links in cells except a short ID link in the first column like [TK-17191](url).
 - Sources: never inline. One 🔗 line at the very end, max 3, short names, no tracking parameters.
 - No horizontal rules, no math, no <details>. Never repeat the question. No closing filler."""
 cfg = read_user_config_raw()

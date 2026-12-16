@@ -89,7 +89,7 @@ describe("findLeaks", () => {
     ["AKIAABCDEFGHIJKLMNOP", "aws-key"],
   ])("bắt %s", (s, kind) => expect(findLeaks(s, [])).toContain(kind));
   test("chuỗi cấm (email chủ), không phân biệt hoa thường", () => expect(findLeaks("mail: Owner@Example.com", ["owner@example.com"])).toEqual(["redact"]));
-  test("câu trả lời thường → sạch", () => expect(findLeaks("SB-17191 đang Test Staging, xem [MR !370](https://git.x/1)", ["owner@example.com"])).toEqual([]));
+  test("câu trả lời thường → sạch", () => expect(findLeaks("TK-17191 đang Test Staging, xem [MR !370](https://git.x/1)", ["owner@example.com"])).toEqual([]));
 });
 
 describe("prompt/args", () => {
@@ -115,14 +115,14 @@ describe("workFile / sandbox", () => {
   const snap = {
     at: 0,
     sources: [
-      { source: "jira", ok: true, items: [{ source: "jira", kind: "issue.assigned", id: "SB-1", title: "t", url: "u", status: "Doing", updatedAt: 0, excerpt: "comment riêng" }] },
+      { source: "jira", ok: true, items: [{ source: "jira", kind: "issue.assigned", id: "TK-1", title: "t", url: "u", status: "Doing", updatedAt: 0, excerpt: "comment riêng" }] },
       { source: "gmail", ok: true, items: [{ source: "gmail", kind: "mail.needs_reply", id: "m1", title: "lương tháng 9", url: "", updatedAt: 0 }] },
       { source: "slack", ok: true, items: [{ source: "slack", kind: "dm.unanswered", id: "d1", title: "DM riêng", url: "", updatedAt: 0 }] },
     ],
   } as any;
   test("chỉ Jira + GitLab, không excerpt, không email/DM", () => {
     const s = JSON.stringify(workFile(snap));
-    expect(s).toContain("SB-1");
+    expect(s).toContain("TK-1");
     expect(s).not.toContain("lương");
     expect(s).not.toContain("DM riêng");
     expect(s).not.toContain("comment riêng");

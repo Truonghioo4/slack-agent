@@ -49,7 +49,7 @@ describe("toMrkdwn", () => {
 });
 
 describe("toSlackMessage", () => {
-  const md = "Câu đầu **quan trọng**.\n\n| Mục | Trạng thái |\n|---|---|\n| [SB-1](https://x.co/1) | ⏳ chờ |\n| **B** | ✅ |\n\n- ghi chú";
+  const md = "Câu đầu **quan trọng**.\n\n| Mục | Trạng thái |\n|---|---|\n| [TK-1](https://x.co/1) | ⏳ chờ |\n| **B** | ✅ |\n\n- ghi chú";
 
   test("không có bảng -> chỉ text mrkdwn", () => {
     expect(toSlackMessage("**a**\n- b")).toEqual({ text: "*a*\n• b" });
@@ -65,7 +65,7 @@ describe("toSlackMessage", () => {
     expect(rows[0][0]).toEqual({ type: "raw_text", text: "Mục" });
     expect(rows[2][0]).toEqual({ type: "raw_text", text: "B" }); // bỏ ** trong ô
     expect(rows[1][0].type).toBe("rich_text");
-    expect(rows[1][0].elements[0].elements).toEqual([{ type: "link", url: "https://x.co/1", text: "SB-1" }]);
+    expect(rows[1][0].elements[0].elements).toEqual([{ type: "link", url: "https://x.co/1", text: "TK-1" }]);
   });
 
   test("hàng thiếu ô được đệm đủ số cột", () => {

@@ -54,11 +54,11 @@ test("statusSince lấy lần đổi status cuối", () => {
 });
 
 test("toItem Jira: chờ tester, blocked by", () => {
-  const it = toItem({ key: "SB-1", fields: { summary: "s", status: { name: "Waiting To Test" }, created: "2026-09-01T00:00:00Z", updated: "2026-09-02T00:00:00Z" } }, "https://j/");
+  const it = toItem({ key: "TK-1", fields: { summary: "s", status: { name: "Waiting To Test" }, created: "2026-09-01T00:00:00Z", updated: "2026-09-02T00:00:00Z" } }, "https://j/");
   expect(it.waitingOn).toBe("tester");
-  expect(it.url).toBe("https://j/browse/SB-1");
-  const b = toItem({ key: "SB-2", fields: { status: { name: "Doing" }, created: "2026-09-01T00:00:00Z", issuelinks: [{ type: { inward: "is blocked by" }, inwardIssue: { key: "SB-9" } }] } }, "https://j");
-  expect(b.waitingOn).toBe("blocked by SB-9");
+  expect(it.url).toBe("https://j/browse/TK-1");
+  const b = toItem({ key: "TK-2", fields: { status: { name: "Doing" }, created: "2026-09-01T00:00:00Z", issuelinks: [{ type: { inward: "is blocked by" }, inwardIssue: { key: "TK-9" } }] } }, "https://j");
+  expect(b.waitingOn).toBe("blocked by TK-9");
 });
 
 test("mrItems: pipeline failed đẻ thêm item pipeline.failed", () => {

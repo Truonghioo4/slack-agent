@@ -6,7 +6,7 @@ const noon = new Date(2026, 9, 1, 12, 0).getTime(); // T5 12:00
 const night = new Date(2026, 9, 1, 23, 0).getTime();
 const base = { url: "https://x", title: "t", updatedAt: noon } as const;
 const pipe: Item = { ...base, source: "gitlab", kind: "pipeline.failed", id: "1!2#3", waitingOn: "me" };
-const due: Item = { ...base, source: "jira", kind: "issue.assigned", id: "SB-1", status: "To Do", waitingOn: "me", dueAt: noon + 3600_000 };
+const due: Item = { ...base, source: "jira", kind: "issue.assigned", id: "TK-1", status: "To Do", waitingOn: "me", dueAt: noon + 3600_000 };
 const seeded: AlertState = { version: 1, seeded: true, keys: {} };
 
 test("candidates: pipeline fail, deadline <24h, quá hạn", () => {
@@ -25,7 +25,7 @@ test("candidates: máy, MR im, task Doing lâu, blocker, SLA không còn là c�
     { ...base, source: "machine", kind: "machine.disk", id: "disk", status: "crit", waitingOn: "me" },
     { ...base, source: "gitlab", kind: "mr.mine", id: "1!2", updatedAt: old },
     { ...due, dueAt: undefined, status: "Doing", updatedAt: old },
-    { ...due, dueAt: undefined, priority: "Highest", waitingOn: "blocked by SB-2" },
+    { ...due, dueAt: undefined, priority: "Highest", waitingOn: "blocked by TK-2" },
     { ...due, dueAt: undefined, slaPct: 150 },
   ] as Item[])
     expect(candidates(it, noon)).toEqual([]);
@@ -84,7 +84,7 @@ test("evaluate: quiet hours hoãn deadline, pipeline vẫn báo; sáng ra deadli
 const WD = [1, 2, 3, 4, 5];
 const sat = new Date(2026, 9, 3, 9, 0).getTime(); // T7 09:00
 const mon = new Date(2026, 9, 5, 9, 0).getTime(); // T2 09:00
-const dueMon: Item = { ...due, id: "SB-370", dueAt: new Date(2026, 9, 5, 18, 0).getTime() }; // hạn 18:00 T2
+const dueMon: Item = { ...due, id: "TK-370", dueAt: new Date(2026, 9, 5, 18, 0).getTime() }; // hạn 18:00 T2
 
 test("isOffDay: T7/CN nghỉ, T2 làm", () => {
   expect(isOffDay(sat, WD)).toBe(true);
@@ -102,6 +102,6 @@ test("nguồn lấy lỗi: giữ khoá quá cooldown → item hiện lại khôn
   expect(r1.fire).toHaveLength(1);
   const later = mon + COOLDOWN_MS + 3600_000;
   const r2 = evaluate([], r1.next, later, { failed: ["jira"], workdays: WD }); // Jira lỗi 1 nhịp
-  expect(Object.keys(r2.next.keys)).toEqual(["jira:SB-370:deadline"]);
+  expect(Object.keys(r2.next.keys)).toEqual(["jira:TK-370:deadline"]);
   expect(evaluate([dueMon], r2.next, later + 900_000, { workdays: WD }).fire).toEqual([]);
 });
